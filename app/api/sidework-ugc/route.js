@@ -7,6 +7,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const EXPIRES_AT = Date.parse("2026-11-23T02:30:00Z");
+// Isolated one-off Nicole image generated from the user-supplied reference. Preview only.
+const NICOLE_SIDEWORK_IMAGE = "https://d2ol7oe51mr4n9.cloudfront.net/user_39XMI54QA8BSMIsjNDlgwm46YZU/3044f533-ec58-4590-b234-57722974696d.png";
 const VOICE_AUDIO_IDS = Object.freeze({
   aria: "DF6JZKLiaYPLuyv0qDru",
   nicole: "s1sPgijegkp6sZ6FWrA2",
@@ -37,7 +39,7 @@ export async function GET(req) {
     if(action==="start"){
       const creator=params.get("creator");
       if(!Object.prototype.hasOwnProperty.call(VOICE_AUDIO_IDS,creator))return asJson({error:"Unsupported creator"},400);
-      const image=referenceForCreator(creator);
+      const image=creator==="nicole" ? NICOLE_SIDEWORK_IMAGE : referenceForCreator(creator);
       if(!image)return asJson({error:"Missing canonical "+creator+" reference"},409);
       const audio=params.get("audio");
       let parsed;
