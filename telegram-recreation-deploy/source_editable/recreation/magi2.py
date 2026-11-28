@@ -173,10 +173,9 @@ def ensure_segment(job, segment):
     index = segment['index']
     motion, generated, _ = keys(job_id,index)
     step = db.get_step(job_id,step_key(index))
-    if full_video._stored(generated):
-        if not step or step.get('state') != 'COMPLETED' or not step.get('external_request_id'):
-            raise provider.NeedsReview('Archived MAGI-2 section lacks its completed prediction')
-        return generated
+    archived_exists = full_video._stored(generated)
+    if archived_exists and (not step or step.get('state') != 'COMPLETED' or not step.get('external_request_id')):
+        raise provider.NeedsReview('Archived MAGI-2 section lacks its completed prediction')
     if step is None:
         face = identity_qa.prepare_anchor(job)
         prepare_motion(job,segment,motion)
@@ -194,6 +193,8 @@ def ensure_segment(job, segment):
     if saved.get('endpoint') != MODEL:
         raise provider.NeedsReview('Saved MAGI-2 model does not match')
     validate_payload(submitted)
+    if submitted['aspect_ratio'] != dimensions(job['checkpoint']['local_preflight']['source_probe'])[2]:
+        raise provider.NeedsReview('Saved MAGI-2 aspect ratio does not match source')
     face_key = f'recreation/{job_id}/identity/nicole_face_closeup_v1.jpg'
     scene = job['checkpoint'].get('scenery_reference') or {}
     scene_key = scene.get('scenery_image_key') if scene.get('status') == 'ready' else None
@@ -203,8 +204,10 @@ def ensure_segment(job, segment):
         len(submitted['images']) != (2 if scene_key else 1) or
         (scene_key and scene_key not in unquote(urlsplit(submitted['images'][1]).path))):
         raise provider.NeedsReview('Saved MAGI-2 references or duration do not match this section')
-    if step['state'] not in ('SUBMITTED','POLLING','COMPLETED'):
+    if step['state'] not in ('SUBMITTED','POLLING','COMPLETED') or not step.get('external_request_id'):
         raise provider.NeedsReview('MAGI-2 provider request requires manual reconciliation')
+    if archived_exists:
+        return generated
     if step['state'] != 'COMPLETED':
         result = provider.poll(step)
         if str(result.get('status','')).lower() != 'completed':
@@ -247,7 +250,7 @@ def assemble(job, segments, archived, final):
             parts.append(part)
             raw.unlink()
         playlist = root/'concat.txt'
-        playlist.write_text(''.join(f"file '{part.name}'\\n" for part in parts))
+        playlist.write_text(''.join(f"file '{part.name}'" + chr(10) for part in parts))
         ffmpeg.run('ffmpeg','-hide_banner','-loglevel','error','-y',
             '-f','concat','-safe','1','-i',str(playlist),'-c','copy',
             '-movflags','+faststart',str(joined))
