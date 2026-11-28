@@ -42,15 +42,21 @@ def submit_once(job_id,step_key,endpoint,payload):
     # Fail closed before writing an ambiguous paid intent, and never route to a
     # different host or model via a user-controlled endpoint value.
     _paid_gate()
-    if endpoint != 'alibaba/wan-3.0/reference-to-video':
+    if endpoint == 'sand-ai/magi-2/reference-to-video':
+        from . import magi2
+        if not magi2.enabled():
+            raise ValueError('MAGI-2 preview is disabled')
+        magi2.validate_payload(payload)
+    elif endpoint == 'alibaba/wan-3.0/reference-to-video':
+        if payload.get('resolution') != '480p':
+            raise ValueError('Only tested 480p Wan generation is permitted')
+        if not payload.get('reference_videos') or not payload.get('prompt'):
+            raise ValueError('Missing reference video or generation prompt')
+        images = payload.get('reference_images')
+        if not isinstance(images,list) or not 1 <= len(images) <= 10 or not all(isinstance(v,str) and v.startswith('https://') for v in images):
+            raise ValueError('Nicole/Aria identity reference images required; refusing paid video-only recreation')
+    else:
         raise ValueError('Unapproved WaveSpeed model endpoint')
-    if payload.get('resolution') != '480p':
-        raise ValueError('Only tested 480p generation is permitted')
-    if not payload.get('reference_videos') or not payload.get('prompt'):
-        raise ValueError('Missing reference video or generation prompt')
-    images = payload.get('reference_images')
-    if not isinstance(images,list) or not 1 <= len(images) <= 10 or not all(isinstance(v,str) and v.startswith('https://') for v in images):
-        raise ValueError('Nicole/Aria identity reference images required; refusing paid video-only recreation')
     headers=auth_headers()
     reserved=db.prepare_external(job_id,step_key,'wavespeed',{'endpoint':endpoint,'payload':payload})
     if not reserved:

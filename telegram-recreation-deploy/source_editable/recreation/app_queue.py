@@ -60,10 +60,12 @@ def process(job):
             raise full_video.provider.NeedsReview(
                 f'Estimated cost ${plan["remaining_estimate_usd"]:.2f} exceeds per-video limit '
                 f'${cap:.2f}. No paid generation submitted.')
+        if job.get('model') == 'magi-2':
+            cp['magi2_plan']={'run_key':plan['run_key'],'segments':plan['segments']}
         result=_next(job,stage='AUTO_GENERATE',checkpoint=cp,segment_total=len(plan['segments']),
                      event=('app_preflight',f'Source verified: {plan["source_duration"]:.1f} seconds, {len(plan["segments"])} segments'))
         if result:
-            telegram.say(job['chat_id'],f'Nicole generation started. {len(plan["segments"])} segments, '
+            telegram.say(job['chat_id'],f'Nicole {job.get("model", "wan-3.0")} generation started. {len(plan["segments"])} segments, '
                 f'estimated additional WaveSpeed charge ${plan["remaining_estimate_usd"]:.2f} '
                 '(actual provider billing may vary). Original audio will be preserved. /status tracks progress.')
         return
@@ -126,7 +128,11 @@ def process(job):
         return
     if stage=='AUTO_GENERATE':
         status=full_video.run_auto(job)
-        progress=db.count_auto_segments(job['job_id'])
+        if job.get('model') == 'magi-2':
+            from . import magi2
+            progress = magi2.completed_count(job['job_id'])
+        else:
+            progress=db.count_auto_segments(job['job_id'])
         if status=='processing':
             _next(job,stage='AUTO_GENERATE',state='WAITING_PROVIDER',current_segment=progress,delay=12)
         elif status=='completed':
