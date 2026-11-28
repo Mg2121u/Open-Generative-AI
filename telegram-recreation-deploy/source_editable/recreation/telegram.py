@@ -87,6 +87,10 @@ def show(job):
             saved=conn.execute("""SELECT count(*) AS n FROM recreation_steps
                 WHERE job_id=%s AND step_key='wan_individual_section_revision_v1'
                   AND state='COMPLETED'""",(job['job_id'],)).fetchone()['n']
+    elif job.get('model') == 'magi-2':
+        from . import magi2
+        step = db.get_step(job['job_id'], magi2.STEP)
+        saved = int(bool(step and step.get('state') == 'COMPLETED'))
     elif job['stage'] in ('AUTO_GENERATE','QA_OWNER_APPROVED','ARCHIVE_DELIVER','FINAL_ASSEMBLE','DONE'):
         from .full_video import RUN_KEY
         with db.connect() as conn:
@@ -94,7 +98,7 @@ def show(job):
                                (job['job_id'],f'wan_{RUN_KEY}_segment_%','COMPLETED')).fetchone()['n']
     return (f'Job {str(job["job_id"])[:8]} · {job["state"]}\n'
         f'Stage: {job["stage"]}\n'
-        f'Character: {job["character"]} | Model: {job["model"]} | 480p\n'
+        f'Character: {job["character"]} | Model: {job["model"]} | {"1080p" if job.get("model") == "magi-2" else "480p"}\n'
         f'Quality: {"identity-lock / no warping" if os.getenv("RECREATION_QUALITY_MODE","").lower()=="identity_lock" else "standard"}\n'
         f'Scenery: {job["scenery"]}\n'
         f'Scenery image: {((job.get("checkpoint") or {}).get("scenery_reference") or {}).get("status","none")}\n'
@@ -143,7 +147,7 @@ def process_message(message):
     if not ALLOWED_USERS or int(owner) not in ALLOWED_USERS:
         say(chat,'This app is private. Send /id to retrieve your ID for access.'); return
     if cmd in ('/start','/help'):
-        say(chat,'Video Recreation Studio (continuous mode)\n/id — show your Telegram ID\n/new — new job\n/redo — new quality redo from latest completed video (no upload)\n/segments [job8] — list saved sections and time ranges\n/view_segment [job8] N — preview one saved section\n/redo_segment [job8] N — draft replacement of only section N (NO CHARGE)\n/confirm_segment — approve ONE paid Wan generation and final reassembly\nSend an MP4 video or video document\n/character Nicole | Aria | Aria_Nicole\n/scenery <description> or photo with caption /scenery or reply /scenery to photo\n/scenery — arm the NEXT photo as a scenery reference\n/clothes <description>\n/instructions <extra requirements>\n/model wan-3.0 (original reference pipeline)\n/voice Nicole | Aria | Auto — selected voice\n/voiceover <text> — optional spoken overlay\n/voiceover off — original audio only\n/status — saved progress\n/archive — save original video in private storage (no AI calls)\n/preflight — trim and merge a short source preview locally (no AI calls)\n/fullplan — full source duration, segments and estimated cost (no AI calls)\n/identity — attach a clear Nicole reference photo with caption /identity, or reply /identity to a photo\n/generate — start paid quality run\n/salvage — assemble already-paid segments (no new Wan calls)\n/finish JOB8 — recover a fully generated video after storage failure (NO WAN CHARGES)\n/deliver JOB8 — resend archived MP4 by direct file upload, owner confirmation (NO WAN CHARGES)\n/review_qa JOB8 — preview a face-QA rejected clip\n/approve_qa JOB8 — accept archived face-QA mismatch; continue remaining sections (paid) or deliver one\n/resume — retry a failed stage\n/cancel — cancel job\n\n480p default. Source movement and original audio are preserved as targets.')
+        say(chat,'Video Recreation Studio (continuous mode)\n/id — show your Telegram ID\n/new — new job\n/redo — new quality redo from latest completed video (no upload)\n/segments [job8] — list saved sections and time ranges\n/view_segment [job8] N — preview one saved section\n/redo_segment [job8] N — draft replacement of only section N (NO CHARGE)\n/confirm_segment — approve ONE paid Wan generation and final reassembly\nSend an MP4 video or video document\n/character Nicole | Aria | Aria_Nicole\n/scenery <description> or photo with caption /scenery or reply /scenery to photo\n/scenery — arm the NEXT photo as a scenery reference\n/clothes <description>\n/instructions <extra requirements>\n/model wan-3.0 (original reference pipeline)\n/model magi-2 (opt-in preview, 4–30s, 1080p, non-explicit clips only)\n/voice Nicole | Aria | Auto — selected voice\n/voiceover <text> — optional spoken overlay\n/voiceover off — original audio only\n/status — saved progress\n/archive — save original video in private storage (no AI calls)\n/preflight — trim and merge a short source preview locally (no AI calls)\n/fullplan — full source duration, segments and estimated cost (no AI calls)\n/identity — attach a clear Nicole reference photo with caption /identity, or reply /identity to a photo\n/generate — start paid quality run\n/salvage — assemble already-paid segments (no new Wan calls)\n/finish JOB8 — recover a fully generated video after storage failure (NO WAN CHARGES)\n/deliver JOB8 — resend archived MP4 by direct file upload, owner confirmation (NO WAN CHARGES)\n/review_qa JOB8 — preview a face-QA rejected clip\n/approve_qa JOB8 — accept archived face-QA mismatch; continue remaining sections (paid) or deliver one\n/resume — retry a failed stage\n/cancel — cancel job\n\n480p default. Source movement and original audio are preserved as targets.')
         return
     if cmd=='/new':
         job=db.create_draft(chat,owner)
@@ -425,9 +429,14 @@ def process_message(message):
             if value not in ('NICOLE','ARIA','ARIA_NICOLE'):
                 say(chat,'Characters: Nicole, Aria, Aria_Nicole');return
         if col=='model':
-            if value.strip().lower() not in ('wan-3.0',):
-                say(chat,'The original verified 67-node workflow uses Wan 3.0 reference-to-video. Other models require separate parity testing before activation.');return
-            value='wan-3.0'
+            from . import magi2
+            value=value.strip().lower()
+            if value not in ('wan-3.0','magi-2'):
+                say(chat,'Models: wan-3.0 | magi-2 (preview)');return
+            if value == 'magi-2' and not magi2.enabled():
+                say(chat,'MAGI-2 preview is not enabled on this service. Wan 3.0 remains available.');return
+            if value == 'magi-2' and job.get('character') != 'NICOLE':
+                say(chat,'MAGI-2 preview currently supports Nicole only.');return
         if col=='voiceover_voice':
             value=value.strip().upper()
             try:
@@ -446,6 +455,8 @@ def process_message(message):
                     say(chat,str(exc));return
         if not db.draft_update(job['job_id'],owner,col,value.strip()):
             say(chat,'This job is already running. Send /new to change requirements.');return
+        if col == 'model' and value == 'magi-2':
+            say(chat,'MAGI-2 selected: 4–30 second source, 1080p, estimated $0.08/output second. Use a fully clothed, non-explicit source and /fullplan before /generate. Original soundtrack retained.');return
         say(chat,f'{col.title()} saved.');return
     if cmd=='/identity':
         if job.get('state')!='DRAFT' or job.get('character')!='NICOLE':
@@ -500,6 +511,8 @@ def process_message(message):
         try:
             from . import full_video
             rpt=full_video.report(job)
+            if job.get('model') == 'magi-2':
+                say(chat, f'Nicole MAGI-2 preview (no paid calls): {rpt["source_duration"]:.2f}s, one 1080p clip, estimated ${rpt["remaining_estimate_usd"]:.2f}. Original audio restored. /generate authorizes the paid run.');return
             say(chat, f'Nicole full-video staging plan (no paid calls):\n'
                 f'Duration: {rpt["source_duration"]:.1f}s\n'
                 f'Segments: {len(rpt["segments"])}\n'
@@ -513,6 +526,10 @@ def process_message(message):
             say(chat, 'Full-video plan unavailable: '+str(exc)[:350])
         return
     if cmd=='/generate':
+        if job.get('model') == 'magi-2':
+            from . import magi2
+            if not magi2.enabled():
+                say(chat,'MAGI-2 preview is disabled; no paid request made.');return
         if (((job.get('checkpoint') or {}).get('scenery_reference') or {}).get('status')
                 in ('awaiting','pending','failed')):
             say(chat,'Scenery photo must finish archiving before paid generation. '
@@ -533,6 +550,8 @@ def process_message(message):
         if (job.get('voiceover_text') or '').strip():
             say(chat,'This verified continuity mode preserves the original soundtrack. Set /voiceover off before /generate.');return
         updated=db.queue_job(job['job_id'],owner)
+        if job.get('model') == 'magi-2':
+            say(chat,'MAGI-2 preview queued. Source duration and spending guard will be checked before any paid submission. Original soundtrack will be restored. Use /status.' if updated else 'Send a source MP4 to your draft first.');return
         scene_ready=(((job.get('checkpoint') or {}).get('scenery_reference') or {}).get('status')=='ready')
         message=('Generation queued: Image 1 Nicole identity and outfit, '
                  'Image 2 Nicole facial close-up, Image 3 uploaded scenery, '
@@ -544,6 +563,8 @@ def process_message(message):
                  'Saved source and original audio preserved. Use /status to track it.')
         say(chat,message if updated else 'Send a source MP4 to your draft first.');return
     if cmd=='/salvage':
+        if job.get('model') == 'magi-2':
+            say(chat,'Wan salvage is not applicable to MAGI-2 preview. Saved provider output remains archived.');return
         updated=db.queue_salvage(job['job_id'],owner)
         say(chat,('Local recovery queued: assembling ALL the already-paid clips without a new Wan generation. Original sound will be restored; existing AI face drift may remain. Use /status.' if updated else 'Only the saved completed-segments seam-review job can be recovered without new provider calls.'));return
     if cmd=='/resume':
