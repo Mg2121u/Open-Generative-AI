@@ -117,6 +117,8 @@ def create_segment_revision(chat_id,owner_id,parent_prefix,section_number):
     original=completed_segment_job(owner_id,parent_prefix)
     if not original:
         raise ValueError('Completed original Nicole video not found for this owner')
+    if original.get('model') != 'wan-3.0':
+        raise ValueError('Single-section paid redo currently supports Wan only; no new generation authorized')
     preflight=(original.get('checkpoint') or {}).get('local_preflight') or {}
     identity=(original.get('checkpoint') or {}).get('identity') or {}
     if not preflight.get('complete') or not identity.get('nicole_image_key'):
