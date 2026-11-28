@@ -60,6 +60,8 @@ def process(job):
             raise full_video.provider.NeedsReview(
                 f'Estimated cost ${plan["remaining_estimate_usd"]:.2f} exceeds per-video limit '
                 f'${cap:.2f}. No paid generation submitted.')
+        if job.get('model') == 'magi-2':
+            cp['magi2_plan']={'run_key':plan['run_key'],'segments':plan['segments']}
         result=_next(job,stage='AUTO_GENERATE',checkpoint=cp,segment_total=len(plan['segments']),
                      event=('app_preflight',f'Source verified: {plan["source_duration"]:.1f} seconds, {len(plan["segments"])} segments'))
         if result:
@@ -128,8 +130,7 @@ def process(job):
         status=full_video.run_auto(job)
         if job.get('model') == 'magi-2':
             from . import magi2
-            step = db.get_step(job['job_id'], magi2.STEP)
-            progress = int(bool(step and step.get('state') == 'COMPLETED'))
+            progress = magi2.completed_count(job['job_id'])
         else:
             progress=db.count_auto_segments(job['job_id'])
         if status=='processing':
