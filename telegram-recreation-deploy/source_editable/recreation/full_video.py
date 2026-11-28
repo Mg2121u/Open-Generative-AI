@@ -103,6 +103,9 @@ def _reusable_canary(job):
 
 def report(job):
     """Free estimate without provider calls. Data are read from FFmpeg preflight."""
+    if job.get('model') == 'magi-2':
+        from . import magi2
+        return magi2.report(job)
     preflight=(job.get('checkpoint') or {}).get('local_preflight') or {}
     if preflight.get('source_key')!=job.get('original_key') or not preflight.get('complete'):
         raise ValueError('Archive and finish /preflight before full-video planning')
@@ -439,6 +442,8 @@ def run_once():
     if not job_id: raise RuntimeError('Full-video source job not selected')
     job=db.get_job(job_id)
     if not job: raise RuntimeError('Unknown owner draft')
+    if job.get('model') == 'magi-2':
+        raise RuntimeError('MAGI-2 is available only in the owner-initiated app preview')
     info=_guard_approval(job)
     return _run_segments(job,info,guard=_guard_approval)
 
@@ -473,6 +478,9 @@ def _guard_auto(job):
 
 
 def run_auto(job):
+    if job.get('model') == 'magi-2':
+        from . import magi2
+        return magi2.run_auto(job)
     info=_guard_auto(job)
     return _run_segments(job,info,guard=_guard_auto)
 
