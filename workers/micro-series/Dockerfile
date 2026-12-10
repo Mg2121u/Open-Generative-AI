@@ -9,4 +9,4 @@ WORKDIR /worker
 COPY video_worker.py .
 RUN mkdir -p /models /data/jobs
 EXPOSE 8000
-CMD ["sh","-ec","hf download Wan-AI/Wan2.2-TI2V-5B --local-dir /models/Wan2.2-TI2V-5B && exec uvicorn video_worker:app --host 0.0.0.0 --port 8000 --workers 1"]
+CMD ["sh","-ec","hf download Wan-AI/Wan2.2-TI2V-5B --local-dir /models/Wan2.2-TI2V-5B && exec uvicorn video_worker:app --host :: --port 8000 --workers 1"]
