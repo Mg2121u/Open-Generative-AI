@@ -4,16 +4,15 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 from PIL import Image, ImageOps
-import boto3
-from botocore.config import Config
+from fastapi.responses import FileResponse
+import re
 
 ROOT=Path(os.environ.get("JOB_DIR","/data/jobs"))
 ROOT.mkdir(parents=True,exist_ok=True)
 WAN=Path(os.environ.get("WAN_REPO","/opt/Wan2.2"))
 CKPT=Path(os.environ.get("WAN_CHECKPOINT","/models/Wan2.2-TI2V-5B"))
 TOKEN=os.environ["VIDEO_WORKER_TOKEN"]
-BUCKET=os.environ["VIDEO_BUCKET"]
-s3=boto3.client("s3",endpoint_url=os.getenv("S3_ENDPOINT_URL"),config=Config(signature_version="s3v4"))
+
 pool=ThreadPoolExecutor(max_workers=1)
 lock=threading.Lock()
 app=FastAPI()
@@ -50,8 +49,7 @@ def render(id,shot):
         with (folder/"render.log").open("w") as log:
             subprocess.run(cmd,cwd=WAN,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=3600)
         subprocess.run(["ffmpeg","-nostdin","-y","-i",str(raw),"-vf","scale=480:854:force_original_aspect_ratio=increase,crop=480:854,setsar=1","-r","24","-t",str(shot.seconds),"-an","-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",str(out)],check=True,timeout=120,capture_output=True)
-        key="micro-series/shots/"+id+".mp4"
-        s3.upload_file(str(out),BUCKET,key,ExtraArgs={"ContentType":"video/mp4"})
+        key="shot.mp4"
         update(id,"COMPLETED",key=key,elapsed=time.monotonic()-started)
         raw.unlink(missing_ok=True)
     except Exception as exc:
@@ -92,5 +90,15 @@ def status(id:str,authorization:str|None=Header(default=None)):
     if row is None: raise HTTPException(404,"Unknown job")
     value=dict(row)
     key=value.pop("object_key")
-    value["assets"]=[s3.generate_presigned_url("get_object",Params={"Bucket":BUCKET,"Key":key},ExpiresIn=3600)] if key else []
+    value["download_ready"]=bool(key and (ROOT/id/"shot.mp4").is_file())
     return value
+
+@app.get("/jobs/{id}/video")
+def video(id:str,authorization:str|None=Header(default=None)):
+    auth(authorization)
+    if not re.fullmatch(r"[a-f0-9]{32}",id): raise HTTPException(404,"Unknown job")
+    with db() as c:
+        row=c.execute("SELECT status FROM jobs WHERE id=?",(id,)).fetchone()
+    path=ROOT/id/"shot.mp4"
+    if row is None or row["status"]!="COMPLETED" or not path.is_file(): raise HTTPException(404,"Video unavailable")
+    return FileResponse(path,media_type="video/mp4",headers={"Cache-Control":"no-store"})
