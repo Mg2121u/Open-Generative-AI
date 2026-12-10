@@ -16,3 +16,5 @@ On Vercel branch preview only, set VIDEO_GPU_ENDPOINT (HTTPS gateway) and VIDEO_
 ## Acceptance
 Run one 3-second portrait shot, then 5-second shot. Check GPU peak VRAM, render time, 480x854 output, 24 fps, motion, identity and storage download. Record GPU cost with measured runtime and cold-start cost. Do not begin season renders until the pilot passes.
 Dialogue, lip-sync and music assembly are separate phases, not implemented by this shot worker.
+
+Build trigger: rebuild the pilot after repository Actions are enabled.
