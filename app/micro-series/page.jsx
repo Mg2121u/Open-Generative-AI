@@ -14,7 +14,7 @@ export default function MicroSeries(){
   }catch(e){setError(e.message)}
  }
  async function submit(e){
-  e.preventDefault();setBusy(true);setError("");setJob(null);
+  e.preventDefault();setBusy(true);setError("");setJob(null);setVideoUrl("");
   try{
    const r=await fetch("/api/micro-series/shot",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({prompt,start_frame:frame,seconds,seed})});
    const d=await r.json();if(!r.ok){if(r.status===503&&d.error?.includes("uncertain"))setUncertain(true);throw Error(d.error||"Submission rejected")}
@@ -30,10 +30,13 @@ export default function MicroSeries(){
   },5000);
   return()=>{cancelled=true;clearTimeout(timer)};
  },[id,token,job]);
+ const [videoUrl,setVideoUrl]=useState("");
+ useEffect(()=>()=>{if(videoUrl)URL.revokeObjectURL(videoUrl)},[videoUrl]);
+ async function download(){try{const r=await fetch("/api/micro-series/shot?id="+encodeURIComponent(id)+"&download=1",{headers:{Authorization:"Bearer "+token}});if(!r.ok)throw Error("Video download failed; keep worker running.");setVideoUrl(URL.createObjectURL(await r.blob()));setError("")}catch(e){setError(e.message)}}
  const locked=busy||uncertain||(id&&!["COMPLETED","ERROR"].includes(job?.status));
  return <main style={{maxWidth:800,margin:"auto",padding:32,color:"white",background:"#14141b",minHeight:"100vh",fontFamily:"system-ui"}}>
  <a href="/creator-studio">← Creator Studio</a><h1>Micro-series · Shot Studio</h1><p>Self-hosted Wan 2.2 5B · 480p vertical · 24 fps · no paid fallback</p>
  <form onSubmit={submit} style={{display:"grid",gap:14}}><label>Owner access token <input type="password" required value={token} onChange={e=>setToken(e.target.value)}/></label><label>Qwen storyboard still <input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>upload(e.target.files?.[0])}/></label>{frame&&<img src={frame} alt="Start frame" style={{width:160}}/>}<label>Shot action and camera direction <textarea required maxLength={4000} value={prompt} onChange={e=>setPrompt(e.target.value)} rows={5} style={{width:"100%",color:"black"}}/></label><label>Duration <select value={seconds} onChange={e=>setSeconds(Number(e.target.value))}><option value={3}>3 seconds</option><option value={4}>4 seconds</option><option value={5}>5 seconds</option></select></label><label>Seed <input type="number" min={0} max={2147483647} value={seed} onChange={e=>setSeed(Number(e.target.value))}/></label><button type="submit" disabled={!!locked||!token||!frame||!prompt.trim()}>Render one shot</button></form>
- {id&&<p>Job {id} · {job?.status}</p>}{error&&<p role="alert">{error}</p>}{job?.error&&<p>{job.error}</p>}{job?.elapsed&&<p>Worker seconds: {Math.round(job.elapsed)}</p>}{job?.assets?.[0]&&<><video controls playsInline src={job.assets[0]} style={{width:"min(100%,360px)"}}/><p><a href={job.assets[0]}>Open rendered shot (temporary signed URL)</a></p></>}
+ {id&&<p>Job {id} · {job?.status}</p>}{error&&<p role="alert">{error}</p>}{job?.error&&<p>{job.error}</p>}{job?.elapsed&&<p>Worker seconds: {Math.round(job.elapsed)}</p>}{job?.download_ready&&<button type="button" onClick={download}>Load rendered shot</button>}{videoUrl&&<><video controls playsInline src={videoUrl} style={{width:"min(100%,360px)"}}/><p><a href={videoUrl} download="shot.mp4">Save MP4 before stopping GPU</a></p></>}
  <p>Dialogue and sound assembly are not enabled in this pilot.</p></main>
 }
