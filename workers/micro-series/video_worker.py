@@ -1,0 +1,96 @@
+import os, sys, subprocess, sqlite3, threading, time, uuid, base64, hmac, io, json
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from fastapi import FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+from PIL import Image, ImageOps
+import boto3
+from botocore.config import Config
+
+ROOT=Path(os.environ.get("JOB_DIR","/data/jobs"))
+ROOT.mkdir(parents=True,exist_ok=True)
+WAN=Path(os.environ.get("WAN_REPO","/opt/Wan2.2"))
+CKPT=Path(os.environ.get("WAN_CHECKPOINT","/models/Wan2.2-TI2V-5B"))
+TOKEN=os.environ["VIDEO_WORKER_TOKEN"]
+BUCKET=os.environ["VIDEO_BUCKET"]
+s3=boto3.client("s3",endpoint_url=os.getenv("S3_ENDPOINT_URL"),config=Config(signature_version="s3v4"))
+pool=ThreadPoolExecutor(max_workers=1)
+lock=threading.Lock()
+app=FastAPI()
+def db():
+    c=sqlite3.connect(ROOT/"jobs.sqlite3",timeout=30)
+    c.row_factory=sqlite3.Row
+    return c
+with db() as c:
+    c.execute("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, status TEXT, error TEXT, object_key TEXT, elapsed REAL)")
+    c.execute("UPDATE jobs SET status='ERROR', error='Worker restarted; review before retrying' WHERE status IN ('IN_QUEUE','IN_PROGRESS')")
+def auth(value):
+    if not value or not hmac.compare_digest(value,"Bearer "+TOKEN):
+        raise HTTPException(401,"Unauthorized")
+def ready():
+    return (WAN/"generate.py").is_file() and (CKPT/"config.json").is_file()
+class Shot(BaseModel):
+    prompt: str=Field(min_length=1,max_length=4000)
+    start_frame: str=Field(max_length=1850000)
+    seed: int=Field(default=42,ge=0,le=2147483647)
+    seconds: int=Field(default=5,ge=3,le=5)
+def update(id,status,error=None,key=None,elapsed=None):
+    with db() as c:
+        c.execute("UPDATE jobs SET status=?,error=?,object_key=?,elapsed=? WHERE id=?",(status,error,key,elapsed,id))
+def render(id,shot):
+    started=time.monotonic()
+    folder=ROOT/id
+    try:
+        update(id,"IN_PROGRESS")
+        frame=folder/"frame.jpg"
+        raw=folder/"raw.mp4"
+        out=folder/"shot.mp4"
+        frames=shot.seconds*24+1
+        cmd=[sys.executable,str(WAN/"generate.py"),"--task","ti2v-5B","--size","704*1280","--ckpt_dir",str(CKPT),"--offload_model","True","--convert_model_dtype","--t5_cpu","--image",str(frame),"--prompt",shot.prompt,"--frame_num",str(frames),"--base_seed",str(shot.seed),"--save_file",str(raw)]
+        with (folder/"render.log").open("w") as log:
+            subprocess.run(cmd,cwd=WAN,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=3600)
+        subprocess.run(["ffmpeg","-nostdin","-y","-i",str(raw),"-vf","scale=480:854:force_original_aspect_ratio=increase,crop=480:854,setsar=1","-r","24","-t",str(shot.seconds),"-an","-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",str(out)],check=True,timeout=120,capture_output=True)
+        key="micro-series/shots/"+id+".mp4"
+        s3.upload_file(str(out),BUCKET,key,ExtraArgs={"ContentType":"video/mp4"})
+        update(id,"COMPLETED",key=key,elapsed=time.monotonic()-started)
+        raw.unlink(missing_ok=True)
+    except Exception as exc:
+        update(id,"ERROR",error=type(exc).__name__+": inspect private worker logs",elapsed=time.monotonic()-started)
+@app.get("/healthz")
+def health():
+    return {"ok":True}
+@app.get("/readyz")
+def readiness():
+    if not ready(): raise HTTPException(503,"Model not installed")
+    return {"ready":True,"model":"wan2.2-ti2v-5b"}
+@app.post("/jobs",status_code=202)
+def submit(shot:Shot,authorization:str|None=Header(default=None)):
+    auth(authorization)
+    if not ready(): raise HTTPException(503,"Model not ready")
+    try:
+        prefix,data=shot.start_frame.split(",",1)
+        if prefix!="data:image/jpeg;base64": raise ValueError()
+        image=Image.open(io.BytesIO(base64.b64decode(data,validate=True)))
+        if image.width*image.height>4_000_000: raise ValueError()
+        image=ImageOps.fit(image.convert("RGB"),(704,1280))
+    except Exception: raise HTTPException(422,"Use a valid compact JPEG")
+    with lock,db() as c:
+        if c.execute("SELECT count(*) FROM jobs WHERE status IN ('IN_QUEUE','IN_PROGRESS')").fetchone()[0]>=1:
+            raise HTTPException(409,"One job at a time during GPU pilot")
+        id=uuid.uuid4().hex
+        folder=ROOT/id
+        folder.mkdir()
+        image.save(folder/"frame.jpg",quality=92)
+        c.execute("INSERT INTO jobs(id,status) VALUES (?,?)",(id,"IN_QUEUE"))
+    pool.submit(render,id,shot)
+    return {"id":id,"status":"IN_QUEUE"}
+@app.get("/jobs/{id}")
+def status(id:str,authorization:str|None=Header(default=None)):
+    auth(authorization)
+    with db() as c:
+        row=c.execute("SELECT * FROM jobs WHERE id=?",(id,)).fetchone()
+    if row is None: raise HTTPException(404,"Unknown job")
+    value=dict(row)
+    key=value.pop("object_key")
+    value["assets"]=[s3.generate_presigned_url("get_object",Params={"Bucket":BUCKET,"Key":key},ExpiresIn=3600)] if key else []
+    return value
