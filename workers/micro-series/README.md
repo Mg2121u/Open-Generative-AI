@@ -18,3 +18,5 @@ Run one 3-second portrait shot, then 5-second shot. Check GPU peak VRAM, render 
 Dialogue, lip-sync and music assembly are separate phases, not implemented by this shot worker.
 
 Build trigger: rebuild the pilot after repository Actions are enabled.
+
+Actions fork activation confirmed by owner; rebuild candidate.
