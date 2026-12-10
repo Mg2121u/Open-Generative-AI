@@ -26,10 +26,12 @@ jobs:
           df -h
       - name: Build candidate
         run: docker build -t ghcr.io/mg2121u/micro-series-video-pilot:${GITHUB_SHA} workers/micro-series
-      - name: Import and CLI smoke tests
+      - name: CPU-compatible worker smoke tests
         run: |
           docker run --rm --entrypoint python ghcr.io/mg2121u/micro-series-video-pilot:${GITHUB_SHA} -m py_compile /worker/video_worker.py
-          docker run --rm --entrypoint python ghcr.io/mg2121u/micro-series-video-pilot:${GITHUB_SHA} /opt/Wan2.2/generate.py --help
+          docker run --rm -e VIDEO_WORKER_TOKEN=ci-test-only --entrypoint python ghcr.io/mg2121u/micro-series-video-pilot:${GITHUB_SHA} -c 'import video_worker; assert video_worker.health()["ok"]; print("Worker import and health OK")'
+          docker run --rm --entrypoint python ghcr.io/mg2121u/micro-series-video-pilot:${GITHUB_SHA} -m py_compile /opt/Wan2.2/generate.py
+          echo "Actual Wan import and inference require NVIDIA GPU; test on SaladCloud."
       - name: Publish candidate to GitHub Container Registry
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
