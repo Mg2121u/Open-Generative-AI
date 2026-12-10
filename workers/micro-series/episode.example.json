@@ -1,0 +1,31 @@
+{
+  "shots": [
+    {
+      "video": "shots/001-lipsynced.mp4",
+      "seconds": 5,
+      "approved": true,
+      "line": "Where were you last night?",
+      "dialogue": "audio/001-dialogue.wav",
+      "dialogue_offset": 0.25,
+      "lip_sync_approved": true
+    },
+    {
+      "video": "shots/002-reaction.mp4",
+      "seconds": 3,
+      "approved": true
+    }
+  ],
+  "music": "audio/suno-score.wav",
+  "effects": [
+    {
+      "audio": "audio/room-tone.wav",
+      "at": 0,
+      "gain": 0.15
+    },
+    {
+      "audio": "audio/door-close.wav",
+      "at": 5.25,
+      "gain": 0.35
+    }
+  ]
+}
