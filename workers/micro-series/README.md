@@ -8,7 +8,7 @@ Clone to /opt/Wan2.2, install ffmpeg and the matching CUDA/PyTorch dependencies,
 ```sh
 hf download Wan-AI/Wan2.2-TI2V-5B --local-dir /models/Wan2.2-TI2V-5B
 ```
-Provide VIDEO_WORKER_TOKEN (random secret), VIDEO_BUCKET (private S3-compatible bucket), standard AWS credentials and region, optionally S3_ENDPOINT_URL. Mount this worker directory and run:
+Provide only VIDEO_WORKER_TOKEN (random secret). Pilot videos use temporary local storage and authenticated downloads. Save the video before stopping the worker; preemption can erase it.
 ```sh
 uvicorn video_worker:app --host 0.0.0.0 --port 8000 --workers 1
 ```
