@@ -17,8 +17,13 @@ async function proxy(request,method){
    const id=new URL(request.url).searchParams.get("id");
    if(!id||!/^[a-f0-9]{32}$/.test(id))return reply({error:"Invalid job ID"},400);
    path+="/"+id;
+   if(new URL(request.url).searchParams.get("download")==="1")path+="/video";
   }
   const r=await fetch(base.replace(/\/$/,"")+path,{method,body,headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(18000)});
+  if(path.endsWith("/video")&&r.ok){
+   if(!r.headers.get("Content-Type")?.startsWith("video/mp4")||!r.body)return reply({error:"Invalid video response"},502);
+   return new Response(r.body,{headers:{"Content-Type":"video/mp4","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
+  }
   const data=await r.json().catch(()=>({}));
   if(!r.ok)return reply({error:typeof data.detail==="string"?data.detail:"GPU worker returned "+r.status},r.status);
   return reply(data,r.status);
