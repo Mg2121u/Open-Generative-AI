@@ -41,6 +41,7 @@ def render(id,shot):
     folder=ROOT/id
     try:
         update(id,"IN_PROGRESS")
+        print(f"Render {id}: starting Wan generation", flush=True)
         frame=folder/"frame.jpg"
         raw=folder/"raw.mp4"
         out=folder/"shot.mp4"
@@ -49,11 +50,33 @@ def render(id,shot):
         with (folder/"render.log").open("w") as log:
             subprocess.run(cmd,cwd=WAN,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=3600)
         subprocess.run(["ffmpeg","-nostdin","-y","-i",str(raw),"-vf","scale=480:854:force_original_aspect_ratio=increase,crop=480:854,setsar=1","-r","24","-t",str(shot.seconds),"-an","-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",str(out)],check=True,timeout=120,capture_output=True)
+        print(f"Render {id}: completed", flush=True)
         key="shot.mp4"
         update(id,"COMPLETED",key=key,elapsed=time.monotonic()-started)
         raw.unlink(missing_ok=True)
     except Exception as exc:
-        update(id,"ERROR",error=type(exc).__name__+": inspect private worker logs",elapsed=time.monotonic()-started)
+        # Surface only technical exception lines, not prompts, tokens or source images.
+        try:
+            raw_log=(folder/"render.log").read_text(errors="replace")[-32000:]
+        except OSError:
+            raw_log=""
+        stderr=getattr(exc,"stderr",None)
+        if isinstance(stderr,bytes): stderr=stderr.decode(errors="replace")
+        details=raw_log+"\n"+(stderr or "")
+        matches=[line.strip() for line in details.splitlines() if re.match(r"^(?:[\w.]+(?:Error|Exception)|Error|AssertionError|RuntimeError|ValueError|ImportError|ModuleNotFoundError|TypeError|torch\.OutOfMemoryError|generate\.py: error):",line.strip())]
+        message=type(exc).__name__
+        if isinstance(exc,subprocess.CalledProcessError):
+            message+=f" (exit {exc.returncode})"
+        if matches:
+            detail=matches[-1].replace(shot.prompt,"[prompt redacted]").replace(TOKEN,"[redacted]")
+            detail=re.sub(r"(?i)(?:bearer\s+|hf_)[A-Za-z0-9_\-]+","[redacted]",detail)
+            message+=": "+detail[:650]
+        elif "CUDA out of memory" in details:
+            message+=": CUDA out of memory"
+        elif isinstance(exc,subprocess.TimeoutExpired):
+            message+=": render exceeded time limit"
+        print(f"Render {id} failed: {message}",flush=True)
+        update(id,"ERROR",error=message,elapsed=time.monotonic()-started)
 @app.get("/healthz")
 def health():
     return {"ok":True}
