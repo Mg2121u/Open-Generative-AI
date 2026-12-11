@@ -1,0 +1,7 @@
+# Reuse the published, smoke-tested worker; avoid recompiling FlashAttention.
+FROM ghcr.io/mg2121u/micro-series-video-pilot:2d8ab1db839450ad0929f6603436a7c3107fe230
+WORKDIR /worker
+COPY video_worker.py episode_api.py assemble_episode.py assembly_smoke.py .
+RUN python -m py_compile /worker/video_worker.py /worker/episode_api.py /worker/assemble_episode.py && python /worker/assembly_smoke.py
+# Verify the fast profile's retiming and output format without GPU inference.
+RUN ffmpeg -hide_banner -loglevel error -y -f lavfi -i color=c=blue:s=480x832:r=24 -frames:v 49 -c:v libx264 /tmp/fast-input.mp4 && ffmpeg -hide_banner -loglevel error -y -i /tmp/fast-input.mp4 -vf 'setpts=1.5*PTS,scale=480:854:force_original_aspect_ratio=increase,crop=480:854,setsar=1,fps=24' -r 24 -t 3 -an -c:v libx264 -pix_fmt yuv420p /tmp/fast-output.mp4 && python -c 'import json,subprocess; d=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_format","-of","json","/tmp/fast-output.mp4"])); v=d["streams"][0]; assert (v["width"],v["height"],v["r_frame_rate"])==(480,854,"24/1"); assert abs(float(d["format"]["duration"])-3)<0.1; print("Fast-profile retiming smoke passed")' && rm /tmp/fast-input.mp4 /tmp/fast-output.mp4
