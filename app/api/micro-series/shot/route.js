@@ -12,7 +12,8 @@ async function proxy(request,method){
   if(method==="POST"){
    const x=await request.json();
    if(typeof x.prompt!=="string"||!x.prompt.trim()||x.prompt.length>4000||typeof x.start_frame!=="string"||x.start_frame.length>1850000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(x.start_frame)||![3,4,5].includes(x.seconds)||!Number.isInteger(x.seed)||x.seed<0||x.seed>2147483647)return reply({error:"Invalid shot settings"},422);
-   body=JSON.stringify({prompt:x.prompt,start_frame:x.start_frame,seconds:x.seconds,seed:x.seed});
+   if(x.profile!==undefined&&!["standard","fast"].includes(x.profile))return reply({error:"Invalid render profile"},422);
+   body=JSON.stringify({prompt:x.prompt,start_frame:x.start_frame,seconds:x.seconds,seed:x.seed,profile:x.profile||"standard"});
   }else{
    const id=new URL(request.url).searchParams.get("id");
    if(!id||!/^[a-f0-9]{32}$/.test(id))return reply({error:"Invalid job ID"},400);
