@@ -2,7 +2,7 @@
 import {useEffect,useRef,useState} from "react";
 
 const KEY="micro-series-episode-v1";
-const empty=()=>({title:"Untitled episode",script:"",shots:[],music:"",effects:[]});
+const empty=()=>({title:"Untitled episode",script:"",shots:[],music:"",effects:[],cast:[]});
 const uid=()=>crypto.randomUUID();
 const terminal=["COMPLETED","ERROR","NOT_FOUND","SAVED"];
 function db(){
@@ -19,6 +19,13 @@ async function compact(file){
  const z=Math.max(c.width/img.width,c.height/img.height);c.getContext("2d").drawImage(img,(c.width-img.width*z)/2,(c.height-img.height*z)/2,img.width*z,img.height*z);img.close();
  const v=c.toDataURL("image/jpeg",0.8);if(v.length>1850000)throw Error("Image too large.");return v;
 }
+async function compactReference(file){
+ if(!file||!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size>12000000)throw Error("Choose JPEG, PNG or WebP under 12 MB.");
+ const img=await createImageBitmap(file),c=document.createElement("canvas");const z=Math.min(1,1024/Math.max(img.width,img.height));c.width=Math.max(1,Math.round(img.width*z));c.height=Math.max(1,Math.round(img.height*z));c.getContext("2d").drawImage(img,0,0,c.width,c.height);img.close();
+ const v=c.toDataURL("image/jpeg",.82);if(v.length>1850000)throw Error("Reference too large.");return v;
+}
+const pendingImage=s=>["IN_QUEUE","IN_PROGRESS","RECOVERING","COMPLETED","SUBMITTING","UNCERTAIN"].includes(s.imageStatus);
+const pendingVideo=s=>["IN_QUEUE","IN_PROGRESS","RECOVERING","SUBMITTING","UNCERTAIN"].includes(s.status);
 function scriptShots(script){
  return script.split(/\r?\n/).map(x=>x.trim()).filter(Boolean).slice(0,24).map((line,i)=>{
   const m=line.match(/^([^:]{1,45}):\s*(.+)$/),speaker=m?m[1]:"",dialogue=m?m[2]:"";
@@ -33,8 +40,8 @@ const btn={padding:"8px 12px",margin:"4px",borderRadius:7,background:"#414b70",c
 function Button({children,...p}){return <button type="button" style={{...btn,opacity:p.disabled ? .45 : 1}} {...p}>{children}</button>}
 export default function EpisodeStudio(){
  const [project,setProject]=useState(empty),[loaded,setLoaded]=useState(false),[token,setToken]=useState(""),[busy,setBusy]=useState(""),[error,setError]=useState(""),[preview,setPreview]=useState(null);
- const current=useRef(project),inflight=useRef(false);
- useEffect(()=>{try{const v=JSON.parse(localStorage.getItem(KEY)||"null");if(v&&Array.isArray(v.shots))setProject(v)}catch{}setLoaded(true)},[]);
+ const current=useRef(project),inflight=useRef(false);const [castName,setCastName]=useState(""),[imageReady,setImageReady]=useState(null),[stillPreview,setStillPreview]=useState(null);
+ useEffect(()=>{try{const v=JSON.parse(localStorage.getItem(KEY)||"null");if(v&&Array.isArray(v.shots))setProject({...empty(),...v,cast:Array.isArray(v.cast)?v.cast:[]})}catch{}setLoaded(true)},[]);
  useEffect(()=>{current.current=project;if(loaded){try{localStorage.setItem(KEY,JSON.stringify(project))}catch{setError("Local metadata could not be saved. Keep this tab open and export your assets.")}}},[project,loaded]);
  useEffect(()=>()=>{if(preview?.url)URL.revokeObjectURL(preview.url)},[preview]);
  function patch(key,changes){setProject(p=>({...p,shots:p.shots.map(s=>s.key===key?{...s,...changes}:s)}))}
@@ -48,6 +55,53 @@ export default function EpisodeStudio(){
   inflight.current=true;setBusy(key);setError("");
   try{await fn()}catch(e){setError(e.message||"Operation failed")}finally{inflight.current=false;setBusy("")}
  }
+ async function qwen(path="",options={}){
+  const r=await fetch("/api/micro-series/storyboard"+path,{...options,headers:{Authorization:"Bearer "+token,...options.headers},cache:"no-store"});
+  if(options.binary&&r.ok)return r.blob();
+  const d=await r.json();if(!r.ok){const e=Error(d.error||"Storyboard request failed");e.status=r.status;e.uncertain=d.uncertain===true;throw e}return d;
+ }
+ async function addCast(file){
+  if(!file)return;await guard("cast",async()=>{
+   const name=castName.trim();if(!name)throw Error("Enter a character name first.");
+   const existing=project.cast.find(x=>x.name.toLowerCase()===name.toLowerCase());const key=existing?.key||uid();
+   if(existing&&!window.confirm("Replace the identity reference for "+name+"?"))return;
+   await asset("cast:"+key,await compactReference(file));
+   setProject(p=>({...p,cast:[...p.cast.filter(x=>x.key!==key),{key,name}]}));setCastName("");
+  });
+ }
+ async function qwenHealth(){await guard("qwen-health",async()=>{setImageReady(null);const d=await qwen("?health=1");setImageReady(d.ready);if(!d.ready)throw Error("Qwen GPU is not ready.")})}
+ async function qwenRender(s){
+  await guard(s.key,async()=>{
+   if(!token)throw Error("Enter your owner token.");
+   if(project.shots.some(x=>pendingVideo(x)||pendingImage(x)))throw Error("Resolve the current image or video job first.");
+   const member=project.cast.find(x=>x.key===s.castKey)||project.cast.find(x=>x.name.toLowerCase()===s.speaker.trim().toLowerCase());
+   if(!member)throw Error("Choose a cast identity for this shot.");
+   const identity=await asset("cast:"+member.key);if(!identity)throw Error("Cast reference missing on this device.");
+   const description=(s.imagePrompt||s.prompt||"").trim();if(!description)throw Error("Enter a storyboard prompt.");
+   if(s.still&&!window.confirm("Replace this storyboard still?"))return;
+   const scenery=s.useScenery?await asset("scene:"+s.key):null;if(s.useScenery&&!scenery)throw Error("Upload the scene reference.");
+   patch(s.key,{imageStatus:"SUBMITTING",imageJobId:"",imageDetail:""});
+   try{
+    const d=await qwen("",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({identity,scenery,prompt:("Vertical 9:16 photorealistic cinematic still of "+member.name+". Preserve the exact identity from the reference. "+description).slice(0,2600)})});
+    patch(s.key,{imageJobId:d.id,imageStatus:d.status,still:false,approved:false,lipSync:false});
+   }catch(e){patch(s.key,{imageStatus:!e.status||e.uncertain?"UNCERTAIN":"ERROR",imageDetail:e.message});throw e}
+  })
+ }
+ async function qwenCheck(s){
+  if(!token||!/^[a-f0-9]{32}$/.test(s.imageJobId||""))return;
+  await guard(s.key,async()=>{
+   let d;try{d=await qwen("?id="+s.imageJobId)}catch(e){patch(s.key,{imageStatus:e.status===404?"NOT_FOUND":"RECOVERING",imageDetail:e.message});throw e}
+   if(d.status==="COMPLETED"&&d.download_ready){
+    try{const b=await qwen("?id="+s.imageJobId+"&download=1",{binary:true});if(!b.size||!b.type.startsWith("image/"))throw Error("Invalid storyboard image");const data=await compact(new File([b],"storyboard.png",{type:b.type}));await asset(s.key+":still",data);patch(s.key,{still:true,imageStatus:"SAVED",imageDetail:"",approved:false,lipSync:false});setStillPreview({key:s.key,data})}
+    catch(e){patch(s.key,{imageStatus:"COMPLETED",imageDetail:e.message});throw e}
+   }else patch(s.key,{imageStatus:d.status,imageDetail:d.error||""});
+  })
+ }
+ useEffect(()=>{
+  if(!loaded||!token||busy)return;
+  const s=project.shots.find(x=>x.imageJobId&&["IN_QUEUE","IN_PROGRESS","RECOVERING","COMPLETED"].includes(x.imageStatus));
+  if(!s)return;const t=setTimeout(()=>qwenCheck(s),9000);return()=>clearTimeout(t);
+ },[loaded,token,busy,project.shots]);
  async function check(s){
   if(!token||!s.jobId)return;
   await guard(s.key,async()=>{
@@ -68,7 +122,7 @@ export default function EpisodeStudio(){
  async function render(s){
   await guard(s.key,async()=>{
    if(!token)throw Error("Enter your owner access token.");
-   if(project.shots.some(x=>x.key!==s.key&&x.jobId&&!terminal.includes(x.status)))throw Error("Only one GPU render at a time.");
+   if(project.shots.some(x=>pendingImage(x)||x.key!==s.key&&pendingVideo(x)))throw Error("Resolve the current image or video job first.");
    if(s.status==="UNCERTAIN")throw Error("Inspect the previous submission before retrying.");
    const frame=await asset(s.key+":still");if(!frame)throw Error("Upload the storyboard still first.");
    if(!s.prompt.trim())throw Error("Enter an action prompt.");
@@ -113,13 +167,23 @@ export default function EpisodeStudio(){
  const seconds=project.shots.reduce((n,s)=>n+s.seconds,0);
  return <main style={style}><div style={{maxWidth:920,margin:"auto"}}>
  <a href="/micro-series" style={{color:"#b5c8ff"}}>← Single-shot studio</a><h1>Micro-series · Episode workspace</h1><p>Plan scenes, render one shot at a time, review and archive assets. Local device storage only; no paid fallback.</p>
- <div style={panel}><label>Owner access token<input type="password" autoComplete="off" style={field} value={token} onChange={e=>setToken(e.target.value)}/></label><label>Episode title<input style={field} value={project.title} onChange={e=>setProject(p=>({...p,title:e.target.value}))}/></label><label>Script (one action or SPEAKER: dialogue per line)<textarea rows={7} style={field} value={project.script} onChange={e=>setProject(p=>({...p,script:e.target.value}))}/></label><Button disabled={!loaded||!!busy||!project.script.trim()} onClick={()=>{if(project.shots.length&&!window.confirm("Replace the current shot plan? Download existing clips first."))return;setProject(p=>({...p,shots:scriptShots(p.script)}))}}>Create editable shot plan</Button><p>{project.shots.length} shots · {seconds} seconds · {project.shots.filter(s=>s.saved).length} locally saved</p></div>
+ <div style={panel}><label>Owner access token<input type="password" autoComplete="off" style={field} value={token} onChange={e=>setToken(e.target.value)}/></label><label>Episode title<input style={field} value={project.title} onChange={e=>setProject(p=>({...p,title:e.target.value}))}/></label><label>Script (one action or SPEAKER: dialogue per line)<textarea rows={7} style={field} value={project.script} onChange={e=>setProject(p=>({...p,script:e.target.value}))}/></label><Button disabled={!loaded||!!busy||!project.script.trim()||project.shots.some(x=>pendingVideo(x)||pendingImage(x))} onClick={()=>{if(project.shots.length&&!window.confirm("Replace the current shot plan? Download existing clips first."))return;setProject(p=>({...p,shots:scriptShots(p.script)}))}}>Create editable shot plan</Button><p>{project.shots.length} shots · {seconds} seconds · {project.shots.filter(s=>s.saved).length} locally saved</p></div>
+ <section style={panel}><h2>Cast identity vault · Qwen</h2><p>Upload one reference per named character. Reuse it across scenes to guide identity consistency; approve each still before animating. This uses the independent image GPU only.</p><label>Character name<input style={field} value={castName} onChange={e=>setCastName(e.target.value)}/></label><input type="file" accept="image/jpeg,image/png,image/webp" disabled={!!busy||!castName.trim()} onChange={e=>{const f=e.target.files?.[0];e.target.value="";addCast(f)}}/><p>{project.cast.length?project.cast.map(x=>x.name).join(" · "):"No cast references yet."}</p><Button disabled={!!busy||!token} onClick={qwenHealth}>Check Qwen GPU</Button>{imageReady!==null&&<span>{imageReady?"Ready":"Not ready"}</span>}</section>
  {error&&<p role="alert" style={{color:"#ffac9f"}}>{error}</p>}
  {project.shots.map((s,i)=><section style={panel} key={s.key}><h2>Shot {i+1} · {s.status}</h2>{s.detail&&<p>{s.detail}</p>}{s.jobId&&<small>Job: {s.jobId}</small>}{!!s.elapsed&&<p>Worker: {Math.round(s.elapsed)} sec</p>}
  <label>Speaker<input style={field} value={s.speaker} onChange={e=>patch(s.key,{speaker:e.target.value})}/></label><label>Exact dialogue<textarea style={field} value={s.line} onChange={e=>patch(s.key,{line:e.target.value,approved:false,lipSync:false})}/></label>{s.line.split(/\s+/).filter(Boolean).length>s.seconds*2.5&&<p style={{color:"#ffd38c"}}>Dialogue may be too long; split the line into shorter shots.</p>}
  <label>Action and camera prompt<textarea style={field} rows={3} value={s.prompt} onChange={e=>patch(s.key,{prompt:e.target.value})}/></label><label>Seconds <select value={s.seconds} onChange={e=>patch(s.key,{seconds:+e.target.value,approved:false})}>{[3,4,5].map(n=><option key={n}>{n}</option>)}</select></label>
- <p>Storyboard still {s.still?"— saved":""} <input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>attach(s,e.target.files?.[0],"still")}/></p>
- <Button disabled={!!busy||!token||!s.still||["SUBMITTING","IN_QUEUE","IN_PROGRESS","UNCERTAIN"].includes(s.status)||project.shots.some(x=>x.key!==s.key&&["SUBMITTING","IN_QUEUE","IN_PROGRESS","UNCERTAIN"].includes(x.status))} onClick={()=>render(s)}>Render shot</Button>
+ <label>Storyboard cast identity<select style={field} value={s.castKey||project.cast.find(x=>x.name.toLowerCase()===s.speaker.trim().toLowerCase())?.key||""} onChange={e=>patch(s.key,{castKey:e.target.value})}><option value="">Choose cast member</option>{project.cast.map(x=><option key={x.key} value={x.key}>{x.name}</option>)}</select></label>
+ <label>Storyboard image direction<textarea style={field} rows={3} placeholder="Location, wardrobe, lighting, composition, emotional expression; no action sequence" value={s.imagePrompt??s.prompt} onChange={e=>patch(s.key,{imagePrompt:e.target.value})}/></label>
+ <p>Optional fixed scenery <input type="file" accept="image/jpeg,image/png,image/webp" disabled={!!busy} onChange={e=>{const f=e.target.files?.[0];if(f)guard(s.key,async()=>{await asset("scene:"+s.key,await compactReference(f));patch(s.key,{useScenery:true,sceneSaved:true})})}}/> {s.sceneSaved&&<label><input type="checkbox" checked={!!s.useScenery} onChange={e=>patch(s.key,{useScenery:e.target.checked})}/> Use scene reference</label>}</p>
+ <Button disabled={!!busy||!token||project.shots.some(x=>pendingVideo(x)||pendingImage(x))} onClick={()=>qwenRender(s)}>Generate Qwen storyboard</Button>
+ <Button disabled={!!busy||!token||!/^[a-f0-9]{32}$/.test(s.imageJobId||"")} onClick={()=>qwenCheck(s)}>Check / recover Qwen job</Button>
+ <p>Image status: {s.imageStatus||"DRAFT"} {s.imageDetail||""}</p>
+ <details><summary>Recover known Qwen job</summary><input style={field} value={s.imageJobId||""} onChange={e=>patch(s.key,{imageJobId:e.target.value.trim(),imageStatus:"DRAFT"})}/></details>
+ <p>Storyboard still {s.still?"— saved":""} <input type="file" accept="image/jpeg,image/png,image/webp" disabled={!!busy||pendingImage(s)} onChange={e=>attach(s,e.target.files?.[0],"still")}/></p>
+ {s.still&&<Button disabled={!!busy} onClick={()=>guard(s.key,async()=>{const data=await asset(s.key+":still");if(!data)throw Error("Still missing from local storage.");setStillPreview({key:s.key,data})})}>Preview storyboard</Button>}
+ {stillPreview?.key===s.key&&<img src={stillPreview.data} alt="Storyboard review" style={{display:"block",maxWidth:260,width:"100%"}}/>}
+ <Button disabled={!!busy||!token||!s.still||pendingVideo(s)||project.shots.some(x=>pendingImage(x)||x.key!==s.key&&pendingVideo(x))} onClick={()=>render(s)}>Render shot</Button>
  <Button disabled={!!busy||!token||!s.jobId} onClick={()=>check(s)}>Check / recover and save MP4</Button>
  <details><summary>Recover a known job ID</summary><input style={field} placeholder="32-character job ID" value={s.jobId} onChange={e=>patch(s.key,{jobId:e.target.value.trim(),status:"DRAFT"})}/></details>
  <p>Import approved or lip-synced MP4: <input type="file" accept="video/mp4" onChange={e=>attach(s,e.target.files?.[0],"video")}/></p>
@@ -127,7 +191,7 @@ export default function EpisodeStudio(){
  {preview?.key===s.key&&<video src={preview.url} controls playsInline style={{display:"block",maxWidth:260,width:"100%"}}/>}
  {s.line&&<p>Dialogue audio {s.voice||""}: <input type="file" accept="audio/*" onChange={e=>attach(s,e.target.files?.[0],"voice")}/></p>}
  <p><label><input type="checkbox" disabled={!s.saved} checked={s.approved} onChange={e=>patch(s.key,{approved:e.target.checked})}/> Visual QA approved</label>{s.line&&<> · <label><input type="checkbox" disabled={!s.saved||!s.voice} checked={s.lipSync} onChange={e=>patch(s.key,{lipSync:e.target.checked})}/> Lip-sync reviewed and approved</label></>}</p></section>)}
- <section style={panel}><h2>Episode audio and export</h2><p>Attach generated audio files. Automatic Qwen, voice and music generation, lip-sync and final MP4 assembly are not wired in this version.</p><label>Soundtrack {project.music}<input type="file" accept="audio/*" onChange={e=>soundtrack(e.target.files?.[0])}/></label><p>Timed effects / ambience <input type="file" accept="audio/*" onChange={e=>effect(e.target.files?.[0])}/></p>{project.effects.map(e=><p key={e.key}>{e.name} · At <input type="number" min={0} max={Math.max(0,seconds-.1)} step=".1" value={e.at} onChange={x=>setProject(p=>({...p,effects:p.effects.map(a=>a.key===e.key?{...a,at:+x.target.value}:a)}))}/> seconds · Gain <input type="number" min="0" max="1" step=".05" value={e.gain} onChange={x=>setProject(p=>({...p,effects:p.effects.map(a=>a.key===e.key?{...a,gain:+x.target.value}:a)}))}/></p>)}
+ <section style={panel}><h2>Episode audio and export</h2><p>Attach generated audio files. Automatic voice and music generation, lip-sync and final MP4 assembly are not wired in this version.</p><label>Soundtrack {project.music}<input type="file" accept="audio/*" onChange={e=>soundtrack(e.target.files?.[0])}/></label><p>Timed effects / ambience <input type="file" accept="audio/*" onChange={e=>effect(e.target.files?.[0])}/></p>{project.effects.map(e=><p key={e.key}>{e.name} · At <input type="number" min={0} max={Math.max(0,seconds-.1)} step=".1" value={e.at} onChange={x=>setProject(p=>({...p,effects:p.effects.map(a=>a.key===e.key?{...a,at:+x.target.value}:a)}))}/> seconds · Gain <input type="number" min="0" max="1" step=".05" value={e.gain} onChange={x=>setProject(p=>({...p,effects:p.effects.map(a=>a.key===e.key?{...a,gain:+x.target.value}:a)}))}/></p>)}
  <Button disabled={!!busy} onClick={exportAssets}>Export approved episode assets + manifest (ZIP)</Button><Button disabled={!project.shots.length} onClick={()=>saveFile(new Blob([JSON.stringify({title:project.title,script:project.script,shots:project.shots},null,2)],{type:"application/json"}),"shot-plan.json")}>Export shot plan</Button></section>
  <p>Local archive is browser-specific and may be cleared by browser storage settings. Download approved assets before stopping the GPU.</p>
  </div></main>
