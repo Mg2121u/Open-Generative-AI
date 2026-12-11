@@ -46,9 +46,37 @@ def render(id,shot):
         raw=folder/"raw.mp4"
         out=folder/"shot.mp4"
         frames=shot.seconds*24+1
-        cmd=[sys.executable,str(WAN/"generate.py"),"--task","ti2v-5B","--size","704*1280","--ckpt_dir",str(CKPT),"--offload_model","True","--convert_model_dtype","--t5_cpu","--image",str(frame),"--prompt",shot.prompt,"--frame_num",str(frames),"--base_seed",str(shot.seed),"--save_file",str(raw)]
+        # Experimental lower-area TI2V pilot: upstream CLI permits 480*832
+        # for other tasks; TI2V uses a dynamic, stride-aligned max-area calculation.
+        # Enable this size only for this invocation, without modifying model weights.
+        launcher="import sys,runpy; sys.path.insert(0,sys.argv[1]); import wan.configs as c; c.SUPPORTED_SIZES['ti2v-5B'] += ('480*832',); root=sys.argv.pop(1); sys.argv[0]=root+'/generate.py'; runpy.run_path(sys.argv[0],run_name='__main__')"
+        steps=12
+        timeout=900
+        cmd=[sys.executable,"-c",launcher,str(WAN),"--task","ti2v-5B","--size","480*832","--sample_steps",str(steps),"--ckpt_dir",str(CKPT),"--offload_model","True","--convert_model_dtype","--t5_cpu","--image",str(frame),"--prompt",shot.prompt,"--frame_num",str(frames),"--base_seed",str(shot.seed),"--save_file",str(raw)]
+        print(f"Render {id}: low-area pilot, {frames} frames, {steps} sampling steps, {timeout}s cap",flush=True)
         with (folder/"render.log").open("w") as log:
-            subprocess.run(cmd,cwd=WAN,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=3600)
+            proc=subprocess.Popen(cmd,cwd=WAN,stdout=log,stderr=subprocess.STDOUT)
+            try:
+                while True:
+                    try:
+                        code=proc.wait(timeout=min(15,max(0.1,timeout-(time.monotonic()-started))))
+                        if code: raise subprocess.CalledProcessError(code,cmd)
+                        break
+                    except subprocess.TimeoutExpired:
+                        elapsed=time.monotonic()-started
+                        if elapsed>=timeout:
+                            raise subprocess.TimeoutExpired(cmd,timeout)
+                        with (folder/"render.log").open("rb") as source:
+                            source.seek(max(0,(folder/"render.log").stat().st_size-16384))
+                            tail=source.read().decode(errors="replace")
+                        progress=re.findall(r"(\d{1,3})%\|[^\r\n]*?\|\s*(\d+)\s*/\s*(\d+)",tail)
+                        stage=f"sampling {progress[-1][1]}/{progress[-1][2]}" if progress else "model initialization or preprocessing"
+                        print(f"Render {id}: {int(elapsed)}s, {stage}",flush=True)
+                        update(id,"IN_PROGRESS",elapsed=elapsed)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
         subprocess.run(["ffmpeg","-nostdin","-y","-i",str(raw),"-vf","scale=480:854:force_original_aspect_ratio=increase,crop=480:854,setsar=1","-r","24","-t",str(shot.seconds),"-an","-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",str(out)],check=True,timeout=120,capture_output=True)
         print(f"Render {id}: completed", flush=True)
         key="shot.mp4"
@@ -74,7 +102,7 @@ def render(id,shot):
         elif "CUDA out of memory" in details:
             message+=": CUDA out of memory"
         elif isinstance(exc,subprocess.TimeoutExpired):
-            message+=": render exceeded time limit"
+            message+=": render exceeded 15-minute pilot limit"
         print(f"Render {id} failed: {message}",flush=True)
         update(id,"ERROR",error=message,elapsed=time.monotonic()-started)
 @app.get("/healthz")
