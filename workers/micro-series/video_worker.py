@@ -16,6 +16,8 @@ TOKEN=os.environ["VIDEO_WORKER_TOKEN"]
 pool=ThreadPoolExecutor(max_workers=1)
 lock=threading.Lock()
 app=FastAPI()
+from episode_api import router as episode_router
+app.include_router(episode_router)
 def db():
     c=sqlite3.connect(ROOT/"jobs.sqlite3",timeout=30)
     c.row_factory=sqlite3.Row
