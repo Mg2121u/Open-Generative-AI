@@ -9,7 +9,8 @@ RUN grep -vE '^flash_attn' /opt/Wan2.2/requirements.txt >/tmp/wan-requirements.t
 # without a GPU; only substitute the import-time default CUDA device in this test.
 RUN python -c 'import decord, librosa, peft, torch, runpy, sys; torch.cuda.current_device=lambda: 0; sys.path.insert(0,"/opt/Wan2.2"); sys.argv=["generate.py","--help"]; runpy.run_path("/opt/Wan2.2/generate.py",run_name="__main__")'
 WORKDIR /worker
-COPY video_worker.py .
+COPY video_worker.py episode_api.py assemble_episode.py .
+RUN python -m py_compile /worker/video_worker.py /worker/episode_api.py /worker/assemble_episode.py
 RUN mkdir -p /models /data/jobs
 EXPOSE 8000
 CMD ["sh","-ec","hf download Wan-AI/Wan2.2-TI2V-5B --local-dir /models/Wan2.2-TI2V-5B && exec uvicorn video_worker:app --host :: --port 8000 --workers 1"]
