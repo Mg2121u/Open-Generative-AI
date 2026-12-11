@@ -190,7 +190,7 @@ export default function EpisodeStudio(){
   if(!token||!s.jobId)return;
   await guard(s.key,async()=>{
    let d;try{d=await api("?id="+encodeURIComponent(s.jobId))}catch(e){if(e.status===404)patch(s.key,{status:"NOT_FOUND"});throw e}
-   patch(s.key,{status:d.status,detail:d.error||"",elapsed:d.elapsed||0});
+   patch(s.key,{status:d.status,detail:d.error||"",elapsed:d.elapsed||0,stage:d.stage||""});
    if(d.status==="COMPLETED"&&d.download_ready&&!s.saved){
     const b=await api("?id="+encodeURIComponent(s.jobId)+"&download=1",{binary:true});
     if(!b.size||!b.type.startsWith("video/"))throw Error("Invalid clip response.");
@@ -212,7 +212,7 @@ export default function EpisodeStudio(){
    if(!s.prompt.trim())throw Error("Enter an action prompt.");
    if(s.saved&&!window.confirm("Replace this shot with a new GPU render?"))return;
    patch(s.key,{status:"SUBMITTING",saved:false,approved:false,lipSync:false,jobId:""});
-   try{const d=await api("",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt:s.prompt,start_frame:frame,seconds:s.seconds,seed:s.seed})});patch(s.key,{jobId:d.id,status:d.status,detail:""})}
+   try{const d=await api("",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt:s.prompt,start_frame:frame,seconds:s.seconds,seed:s.seed,profile:s.profile||"fast"})});patch(s.key,{jobId:d.id,status:d.status,detail:""})}
    catch(e){patch(s.key,{status:(!e.status||e.status===503)?"UNCERTAIN":"ERROR",detail:e.message});throw e}
   })
  }
@@ -255,7 +255,7 @@ export default function EpisodeStudio(){
  <div style={panel}><label>Owner access token<input type="password" autoComplete="off" style={field} value={token} onChange={e=>setToken(e.target.value)}/></label><label>Episode title<input style={field} value={project.title} onChange={e=>setProject(p=>({...p,title:e.target.value}))}/></label><label>Script (one action or SPEAKER: dialogue per line)<textarea rows={7} style={field} value={project.script} onChange={e=>setProject(p=>({...p,script:e.target.value}))}/></label><Button disabled={!loaded||!!busy||!project.script.trim()||project.shots.some(x=>pendingVideo(x)||pendingImage(x))} onClick={()=>{if(project.shots.length&&!window.confirm("Replace the current shot plan? Download existing clips first."))return;setProject(p=>({...p,shots:scriptShots(p.script)}))}}>Create editable shot plan</Button><p>{project.shots.length} shots · {seconds} seconds · {project.shots.filter(s=>s.saved).length} locally saved</p></div>
  <section style={panel}><h2>Cast identity vault · Qwen</h2><p>Upload one reference per named character. Reuse it across scenes to guide identity consistency; approve each still before animating. This uses the independent image GPU only.</p><label>Character name<input style={field} value={castName} onChange={e=>setCastName(e.target.value)}/></label><input type="file" accept="image/jpeg,image/png,image/webp" disabled={!!busy||!castName.trim()} onChange={e=>{const f=e.target.files?.[0];e.target.value="";addCast(f)}}/><p>{project.cast.length?project.cast.map(x=>x.name).join(" · "):"No cast references yet."}</p><Button disabled={!!busy||!token} onClick={qwenHealth}>Check Qwen GPU</Button>{imageReady!==null&&<span>{imageReady?"Ready":"Not ready"}</span>}</section>
  {error&&<p role="alert" style={{color:"#ffac9f"}}>{error}</p>}
- {project.shots.map((s,i)=><section style={panel} key={s.key}><h2>Shot {i+1} · {s.status}</h2>{s.detail&&<p>{s.detail}</p>}{s.jobId&&<small>Job: {s.jobId}</small>}{!!s.elapsed&&<p>Worker: {Math.round(s.elapsed)} sec</p>}
+ {project.shots.map((s,i)=><section style={panel} key={s.key}><h2>Shot {i+1} · {s.status}</h2>{s.detail&&<p>{s.detail}</p>}{s.jobId&&<small>Job: {s.jobId}</small>}{!!s.elapsed&&<p>Worker: {Math.round(s.elapsed)} sec {s.stage&&" · "+s.stage}</p>}
  <label>Speaker<input style={field} value={s.speaker} onChange={e=>patch(s.key,{speaker:e.target.value})}/></label><label>Exact dialogue<textarea style={field} value={s.line} onChange={e=>patch(s.key,{line:e.target.value,approved:false,lipSync:false})}/></label>{s.line.split(/\s+/).filter(Boolean).length>s.seconds*2.5&&<p style={{color:"#ffd38c"}}>Dialogue may be too long; split the line into shorter shots.</p>}
  <label>Action and camera prompt<textarea style={field} rows={3} value={s.prompt} onChange={e=>patch(s.key,{prompt:e.target.value})}/></label><label>Seconds <select value={s.seconds} onChange={e=>patch(s.key,{seconds:+e.target.value,approved:false})}>{[3,4,5].map(n=><option key={n}>{n}</option>)}</select></label>
  <label>Storyboard cast identity<select style={field} value={s.castKey||project.cast.find(x=>x.name.toLowerCase()===s.speaker.trim().toLowerCase())?.key||""} onChange={e=>patch(s.key,{castKey:e.target.value})}><option value="">Choose cast member</option>{project.cast.map(x=><option key={x.key} value={x.key}>{x.name}</option>)}</select></label>
@@ -268,6 +268,7 @@ export default function EpisodeStudio(){
  <p>Storyboard still {s.still?"— saved":""} <input type="file" accept="image/jpeg,image/png,image/webp" disabled={!!busy||pendingImage(s)} onChange={e=>attach(s,e.target.files?.[0],"still")}/></p>
  {s.still&&<Button disabled={!!busy} onClick={()=>guard(s.key,async()=>{const data=await asset(s.key+":still");if(!data)throw Error("Still missing from local storage.");setStillPreview({key:s.key,data})})}>Preview storyboard</Button>}
  {stillPreview?.key===s.key&&<img src={stillPreview.data} alt="Storyboard review" style={{display:"block",maxWidth:260,width:"100%"}}/>}
+ <label>Render profile <select style={field} value={s.profile||"fast"} disabled={!!busy||pendingVideo(s)} onChange={e=>patch(s.key,{profile:e.target.value})}><option value="fast">Fast test · 8 steps, 16 unique frames/sec, 24 fps output</option><option value="standard">Standard · 12 steps, 24 unique frames/sec</option></select></label><p>Fast reduces compute but may soften motion and detail. Both profiles retain the 15-minute safety cap.</p>
  <Button disabled={!!busy||!token||!s.still||pendingVideo(s)||project.shots.some(x=>pendingImage(x)||x.key!==s.key&&pendingVideo(x))} onClick={()=>render(s)}>Render shot</Button>
  <Button disabled={!!busy||!token||!s.jobId} onClick={()=>check(s)}>Check / recover and save MP4</Button>
  <details><summary>Recover a known job ID</summary><input style={field} placeholder="32-character job ID" value={s.jobId} onChange={e=>patch(s.key,{jobId:e.target.value.trim(),status:"DRAFT"})}/></details>
