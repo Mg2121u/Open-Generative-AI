@@ -35,11 +35,13 @@ class Shot(BaseModel):
     start_frame: str=Field(max_length=1850000)
     seed: int=Field(default=42,ge=0,le=2147483647)
     seconds: int=Field(default=5,ge=3,le=5)
+    profile: str=Field(default="standard",pattern="^(standard|fast)$")
 def update(id,status,error=None,key=None,elapsed=None):
     with db() as c:
         c.execute("UPDATE jobs SET status=?,error=?,object_key=?,elapsed=? WHERE id=?",(status,error,key,elapsed,id))
 def render(id,shot):
     started=time.monotonic()
+    stage="model initialization or preprocessing"
     folder=ROOT/id
     try:
         update(id,"IN_PROGRESS")
@@ -47,15 +49,23 @@ def render(id,shot):
         frame=folder/"frame.jpg"
         raw=folder/"raw.mp4"
         out=folder/"shot.mp4"
-        frames=shot.seconds*24+1
+        # Fast retry reduces the denoising workload and retimes the shorter
+        # native 24 fps motion to the requested duration (16 unique frames/sec).
+        fast=shot.profile=="fast"
+        frames=shot.seconds*(16 if fast else 24)+1
         # Experimental lower-area TI2V pilot: upstream CLI permits 480*832
         # for other tasks; TI2V uses a dynamic, stride-aligned max-area calculation.
         # Enable this size only for this invocation, without modifying model weights.
         launcher="import sys,runpy; sys.path.insert(0,sys.argv[1]); import wan.configs as c; c.SUPPORTED_SIZES['ti2v-5B'] += ('480*832',); root=sys.argv.pop(1); sys.argv[0]=root+'/generate.py'; runpy.run_path(sys.argv[0],run_name='__main__')"
-        steps=12
+        steps=8 if fast else 12
         timeout=900
         cmd=[sys.executable,"-c",launcher,str(WAN),"--task","ti2v-5B","--size","480*832","--sample_steps",str(steps),"--ckpt_dir",str(CKPT),"--offload_model","True","--convert_model_dtype","--t5_cpu","--image",str(frame),"--prompt",shot.prompt,"--frame_num",str(frames),"--base_seed",str(shot.seed),"--save_file",str(raw)]
-        print(f"Render {id}: low-area pilot, {frames} frames, {steps} sampling steps, {timeout}s cap",flush=True)
+        try:
+            gpu=subprocess.run(["nvidia-smi","--query-gpu=name,memory.total,memory.free","--format=csv,noheader"],capture_output=True,text=True,timeout=5).stdout.strip()
+            print(f"Render {id}: GPU {gpu}",flush=True)
+        except Exception:
+            pass
+        print(f"Render {id}: {shot.profile} profile, {frames} frames, {steps} sampling steps, {timeout}s cap",flush=True)
         with (folder/"render.log").open("w") as log:
             proc=subprocess.Popen(cmd,cwd=WAN,stdout=log,stderr=subprocess.STDOUT)
             try:
@@ -79,7 +89,7 @@ def render(id,shot):
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait()
-        subprocess.run(["ffmpeg","-nostdin","-y","-i",str(raw),"-vf","scale=480:854:force_original_aspect_ratio=increase,crop=480:854,setsar=1","-r","24","-t",str(shot.seconds),"-an","-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",str(out)],check=True,timeout=120,capture_output=True)
+        subprocess.run(["ffmpeg","-nostdin","-y","-i",str(raw),"-vf",("setpts=1.5*PTS," if fast else "")+"scale=480:854:force_original_aspect_ratio=increase,crop=480:854,setsar=1,fps=24","-r","24","-t",str(shot.seconds),"-an","-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",str(out)],check=True,timeout=120,capture_output=True)
         print(f"Render {id}: completed", flush=True)
         key="shot.mp4"
         update(id,"COMPLETED",key=key,elapsed=time.monotonic()-started)
@@ -104,7 +114,7 @@ def render(id,shot):
         elif "CUDA out of memory" in details:
             message+=": CUDA out of memory"
         elif isinstance(exc,subprocess.TimeoutExpired):
-            message+=": render exceeded 15-minute pilot limit"
+            message+=f": {shot.profile} render exceeded 15-minute cap; last stage: {stage}; {frames} source frames, {steps} steps"
         print(f"Render {id} failed: {message}",flush=True)
         update(id,"ERROR",error=message,elapsed=time.monotonic()-started)
 @app.get("/healthz")
@@ -144,6 +154,15 @@ def status(id:str,authorization:str|None=Header(default=None)):
     value=dict(row)
     key=value.pop("object_key")
     value["download_ready"]=bool(key and (ROOT/id/"shot.mp4").is_file())
+    if value["status"]=="IN_PROGRESS":
+        try:
+            log=ROOT/id/"render.log"
+            with log.open("rb") as source:
+                source.seek(max(0,log.stat().st_size-16384));tail=source.read().decode(errors="replace")
+            progress=re.findall(r"(\d{1,3})%\|[^\r\n]*?\|\s*(\d+)\s*/\s*(\d+)",tail)
+            value["stage"]=f"sampling {progress[-1][1]}/{progress[-1][2]}" if progress else "model initialization or preprocessing"
+        except OSError:
+            value["stage"]="model initialization"
     return value
 
 @app.get("/jobs/{id}/video")
