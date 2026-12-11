@@ -35,7 +35,7 @@ class Shot(BaseModel):
     start_frame: str=Field(max_length=1850000)
     seed: int=Field(default=42,ge=0,le=2147483647)
     seconds: int=Field(default=5,ge=3,le=5)
-    profile: str=Field(default="standard",pattern="^(standard|fast)$")
+    profile: str=Field(default="fast",pattern="^(standard|fast)$")
 def update(id,status,error=None,key=None,elapsed=None):
     with db() as c:
         c.execute("UPDATE jobs SET status=?,error=?,object_key=?,elapsed=? WHERE id=?",(status,error,key,elapsed,id))
