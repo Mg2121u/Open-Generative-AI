@@ -24,8 +24,12 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h
+      - name: Authenticate base image registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Build candidate
-        run: docker build --label org.opencontainers.image.source=https://github.com/Mg2121u/Open-Generative-AI --label org.opencontainers.image.revision=${GITHUB_SHA} -t ghcr.io/mg2121u/micro-series-video-pilot:${GITHUB_SHA} workers/micro-series
+        run: docker build -f workers/micro-series/Dockerfile.fast --label org.opencontainers.image.source=https://github.com/Mg2121u/Open-Generative-AI --label org.opencontainers.image.revision=${GITHUB_SHA} -t ghcr.io/mg2121u/micro-series-video-pilot:${GITHUB_SHA} workers/micro-series
       - name: CPU-compatible worker smoke tests
         run: |
           docker run --rm --entrypoint python ghcr.io/mg2121u/micro-series-video-pilot:${GITHUB_SHA} -m py_compile /worker/video_worker.py
