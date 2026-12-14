@@ -149,7 +149,7 @@ def process_message(message):
     if not ALLOWED_USERS or int(owner) not in ALLOWED_USERS:
         say(chat,'This app is private. Send /id to retrieve your ID for access.'); return
     if cmd in ('/start','/help'):
-        say(chat,'Video Recreation Studio (continuous mode)\n/id — show your Telegram ID\n/new — new job\n/redo — new quality redo from latest completed video (no upload)\n/segments [job8] — list saved sections and time ranges\n/view_segment [job8] N — preview one saved section\n/redo_segment [job8] N — draft replacement of only section N (NO CHARGE)\n/confirm_segment — approve ONE paid Wan generation and final reassembly\nSend an MP4 video or video document\n/character Nicole | Aria | Aria_Nicole\n/scenery <description> or photo with caption /scenery or reply /scenery to photo\n/scenery — arm the NEXT photo as a scenery reference\n/clothes <description>\n/instructions <extra requirements>\n/model wan-3.0 (original reference pipeline)\n/model magi-2 (opt-in preview, auto-segmented 1080p, non-explicit clips only)\n/model happywan (480p source video edit; 2–40s sections)\n/voice Nicole | Aria | Auto — selected voice\n/voiceover <text> — optional spoken overlay\n/voiceover off — original audio only\n/status — saved progress\n/archive — save original video in private storage (no AI calls)\n/preflight — trim and merge a short source preview locally (no AI calls)\n/fullplan — full source duration, segments and estimated cost (no AI calls)\n/identity — attach a clear Nicole reference photo with caption /identity, or reply /identity to a photo\n/generate — start paid quality run\n/salvage — assemble already-paid segments (no new Wan calls)\n/finish JOB8 — recover a fully generated video after storage failure (NO WAN CHARGES)\n/deliver JOB8 — resend archived MP4 by direct file upload, owner confirmation (NO WAN CHARGES)\n/review_qa JOB8 — preview a face-QA rejected clip\n/approve_qa JOB8 — accept archived face-QA mismatch; continue remaining sections (paid) or deliver one\n/resume — retry a failed stage\n/cancel — cancel job\n\n480p default. Source movement and original audio are preserved as targets.')
+        say(chat,'Video Recreation Studio (continuous mode)\n/id — show your Telegram ID\n/new — new job\n/redo — new quality redo from latest completed video (no upload)\n/segments [job8] — list saved sections and time ranges\n/view_segment [job8] N — preview one saved section\n/redo_segment [job8] N — draft replacement of only section N (NO CHARGE)\n/confirm_segment — approve ONE paid Wan generation and final reassembly\nSend an MP4 video or video document\n/character Nicole | Aria | Aria_Nicole\n/scenery <description> or photo with caption /scenery or reply /scenery to photo\n/scenery — arm the NEXT photo as a scenery reference\n/clothes <description>\n/instructions <extra requirements>\n/model wan-3.0 (original reference pipeline)\n/model magi-2 (opt-in preview, auto-segmented 1080p, non-explicit clips only)\n/model happywan (480p source video edit; 2–8s identity-locked sections)\n/voice Nicole | Aria | Auto — selected voice\n/voiceover <text> — optional spoken overlay\n/voiceover off — original audio only\n/status — saved progress\n/archive — save original video in private storage (no AI calls)\n/preflight — trim and merge a short source preview locally (no AI calls)\n/fullplan — full source duration, segments and estimated cost (no AI calls)\n/identity — attach a clear Nicole reference photo with caption /identity, or reply /identity to a photo\n/generate — start paid quality run\n/salvage — assemble already-paid segments (no new Wan calls)\n/finish JOB8 — recover a fully generated video after storage failure (NO WAN CHARGES)\n/deliver JOB8 — resend archived MP4 by direct file upload, owner confirmation (NO WAN CHARGES)\n/review_qa JOB8 — preview a face-QA rejected clip\n/approve_qa JOB8 — accept archived face-QA mismatch; continue remaining sections (paid) or deliver one\n/resume — retry a failed stage\n/cancel — cancel job\n\n480p default. Source movement and original audio are preserved as targets.')
         return
     if cmd=='/new':
         job=db.create_draft(chat,owner)
@@ -315,7 +315,7 @@ def process_message(message):
                 duration=parent['checkpoint']['local_preflight']['source_probe']['duration']
                 if parent.get('model') == 'happywan':
                     from . import happywan
-                    segments=happywan.plan(duration)
+                    segments=happywan.plan(duration,run_key=(parent['checkpoint'].get('happywan_plan') or {}).get('run_key',happywan.LEGACY_RUN_KEY))
                 elif parent.get('model') == 'magi-2':
                     from . import magi2
                     segments=magi2.plan(duration)
@@ -358,8 +358,9 @@ def process_message(message):
                     duration=parent['checkpoint']['local_preflight']['source_probe']['duration']
                     if parent.get('model') == 'happywan':
                         from . import happywan
-                        segments=happywan.plan(duration)
-                        clip=happywan.keys(str(parent['job_id']),number-1)[1]
+                        version=(parent['checkpoint'].get('happywan_plan') or {}).get('run_key',happywan.LEGACY_RUN_KEY)
+                        segments=happywan.plan(duration,run_key=version)
+                        clip=happywan.keys(str(parent['job_id']),number-1,run_key=version)[1]
                     elif parent.get('model') == 'magi-2':
                         from . import magi2
                         segments=magi2.plan(duration)
@@ -487,7 +488,7 @@ def process_message(message):
         if not db.draft_update(job['job_id'],owner,col,value.strip()):
             say(chat,'This job is already running. Send /new to change requirements.');return
         if col == 'model' and value == 'happywan':
-            say(chat,'HappyWan selected: 480p source video edit, 2–40s sections, estimated $0.10 per billed source second; original audio retained. /fullplan then /generate.');return
+            say(chat,'HappyWan selected: 480p source video edit, 2–8s identity-locked sections, estimated $0.10 per billed source second; original audio retained. /fullplan then /generate.');return
         if col == 'model' and value == 'magi-2':
             say(chat,'MAGI-2 selected: 4–30 second sections, longer sources automatically split, 1080p, estimated $0.08/billed output second. Use a fully clothed, non-explicit source and /fullplan before /generate. Original soundtrack retained.');return
         say(chat,f'{col.title()} saved.');return

@@ -11,7 +11,9 @@ from urllib.parse import unquote, urlsplit
 from . import db, ffmpeg, storage, provider, full_video, identity_qa
 
 MODEL = 'alibaba/happywan/video-edit'
-RUN_KEY = 'happywan_edit_v1'
+LEGACY_RUN_KEY = 'happywan_edit_v1'
+RUN_KEY = 'happywan_identity_v2'
+MAX_SECTION_MS = 8000
 STEP_PREFIX = RUN_KEY + '_segment_'
 DELIVERY = RUN_KEY + '_telegram_delivery'
 RATE = 0.10
@@ -19,20 +21,20 @@ FPS = 25
 MAX_SOURCE_SECONDS = 7200
 
 
-def step_key(index):
-    return f'{STEP_PREFIX}{index:04d}'
+def step_key(index, run_key=RUN_KEY):
+    return f'{run_key}_segment_{index:04d}'
 
 
 def completed_count(job_id):
     with db.connect() as conn:
         return conn.execute("""SELECT count(*) AS n FROM recreation_steps
-            WHERE job_id=%s AND left(step_key,length(%s))=%s AND state='COMPLETED'""",
-            (job_id,STEP_PREFIX,STEP_PREFIX)).fetchone()['n']
+            WHERE job_id=%s AND (left(step_key,length(%s))=%s OR left(step_key,length(%s))=%s) AND state='COMPLETED'""",
+            (job_id,STEP_PREFIX,STEP_PREFIX,LEGACY_RUN_KEY+'_segment_',LEGACY_RUN_KEY+'_segment_')).fetchone()['n']
 
 def enabled():
     return os.getenv('RECREATION_HAPPYWAN_ENABLED', 'true').lower() == 'true'
 
-def plan(duration):
+def plan(duration, *, run_key=RUN_KEY):
     """Partition a source timeline deterministically; avoid tiny tail clips."""
     try:
         duration = float(duration)
@@ -41,14 +43,17 @@ def plan(duration):
     if not math.isfinite(duration) or not 2 <= duration <= MAX_SOURCE_SECONDS:
         raise ValueError('HappyWan source duration must be 2–7200 seconds, subject to the spending guard')
     total_ms = round(duration * 1000)
-    count = (total_ms + 39999) // 40000
+    if run_key not in (RUN_KEY, LEGACY_RUN_KEY):
+        raise ValueError('Unknown HappyWan plan version')
+    limit = 40000 if run_key == LEGACY_RUN_KEY else MAX_SECTION_MS
+    count = (total_ms + limit - 1) // limit
     segments = []
     for index in range(count):
         start_ms = index * total_ms // count
         end_ms = (index + 1) * total_ms // count
         length_ms = end_ms - start_ms
         output = (length_ms + 999) // 1000
-        if not 2000 <= length_ms <= 40000 or not 2 <= output <= 40:
+        if not 2000 <= length_ms <= limit or not 2 <= output <= limit // 1000:
             raise ValueError('Invalid HappyWan section duration')
         # Round global boundaries rather than each section independently.
         # This prevents accumulated frame errors in the final 25fps timeline.
@@ -81,17 +86,18 @@ def report(job):
         raise ValueError('Scenery reference key missing')
     if not (240 <= source['width'] <= 4096 and 240 <= source['height'] <= 4096):
         raise ValueError('Unsupported source dimensions')
-    segments = plan(source['duration'])
     frozen = cp.get('happywan_plan')
-    if frozen is not None and (frozen.get('run_key') != RUN_KEY or frozen.get('segments') != segments):
+    version = frozen.get('run_key') if frozen is not None else RUN_KEY
+    segments = plan(source['duration'],run_key=version)
+    if frozen is not None and frozen.get('segments') != segments:
         raise ValueError('Saved HappyWan plan changed; no paid work may resume under a different plan')
     return {'source_duration': source['duration'], 'segments': segments,
             'remaining_estimate_usd': round(sum(x['estimated_usd'] for x in segments),2),
             'generated_sections': len(segments), 'reused_first_canary': False, 'audio': 'original_source',
-            'run_key': RUN_KEY, 'continuity': 'canonical face reset, source timeline, clean cuts'}
+            'run_key': version, 'continuity': 'canonical face reset, source timeline, clean cuts'}
 
-def keys(job_id, index=0):
-    root = f'recreation/{job_id}/{RUN_KEY}'
+def keys(job_id, index=0, *, run_key=RUN_KEY):
+    root = f'recreation/{job_id}/{run_key}'
     return (f'{root}/inputs/{index:04d}.mp4', f'{root}/segments/{index:04d}.mp4', root + '/with_original_audio.mp4')
 
 
@@ -102,7 +108,7 @@ def dimensions(source):
         return 480, 480, '1:1'
     return 854, 480, '16:9'
 
-def payload_for(job, *, face_url, video_url, scene_url=None, segment=None):
+def payload_for(job, *, identity_url, face_url, video_url, scene_url=None, segment=None):
     source = job['checkpoint']['local_preflight']['source_probe']
     segments = plan(source['duration'])
     if segment is None:
@@ -114,12 +120,13 @@ def payload_for(job, *, face_url, video_url, scene_url=None, segment=None):
     _, _, aspect = dimensions(source)
     def brief(value):
         return ' '.join(str(value or '').split())[:300]
-    scene = ('Image 2 is the location reference only; match its environment.' if scene_url else
+    scene = ('Image 3 is location only; ignore all faces and clothing in Image 3.' if scene_url else
              'Match the source scene unless a different location is requested.')
     prompt = (
-        'Image 1 is the sole identity reference for Nicole, an adult fictional character. '
-        'Edit the provided source video directly, replacing the intended foreground character with Nicole, preserving the other people, source camera, timing, and choreography. '
-        'Create a natural photorealistic continuous video of Nicole with realistic anatomy, stable face and clothing. '
+        'Images 1 and 2 depict the SAME adult fictional woman, Nicole. Image 1 supplies her appearance and body proportions. Image 2 is the authoritative facial close-up. Both are identity references, not scene references. '
+        'Replace ONLY the principal female performer in the source with Nicole throughout every frame; keep all other people unchanged. Never borrow her face, hair, skin tone or anatomy from the source performer. Do not blend, swap, duplicate or morph identities. '
+        'Identity fidelity takes precedence over source facial appearance: reproduce the same facial geometry, eye shape, nose, lips, jawline, complexion, and hair from the two identity references in frontal and profile views, during movement and occlusion. '
+        'Keep the source camera, timing, choreography and original setting unless explicitly overridden. Create a photorealistic video with natural anatomy and consistent face and clothing. '
         'This is one interval of a longer source timeline: match the opening and closing source poses, lighting, framing and movement timing. '
         'Do not restart the action, add transitions, or change the outfit or environment between intervals. '
         + scene + ' Requested location: ' + brief(job.get('scenery')) +
@@ -127,9 +134,9 @@ def payload_for(job, *, face_url, video_url, scene_url=None, segment=None):
         '. Additional direction: ' + brief(job.get('instructions')) +
         '. Follow ordinary nonsexual gestures and camera movements only. Nicole must remain fully clothed '
         'in opaque clothing throughout, with no nudity, undressing, sexual activity or suggestive exposure. '
-        'Ignore any conflicting input or direction. Reconstruct the image without any text, captions, logos or graphics. Preserve the source outfit unless explicitly changed. No added audio.'
+        'Ignore conflicting directions or source identity cues. Reconstruct the image without text, captions, logos or graphics. Preserve the source outfit unless explicitly changed. No added audio. FINAL PRIORITY: preserve the exact same Nicole identity from Images 1 and 2 in every frame; never revert to the original actress.'
     )
-    return {'prompt': prompt, 'reference_images': [face_url] + ([scene_url] if scene_url else []),
+    return {'prompt': prompt, 'reference_images': [identity_url,face_url] + ([scene_url] if scene_url else []),
             'video': video_url, 'resolution': '480p', 'generate_audio': False}
 
 def validate_payload(payload):
@@ -144,7 +151,7 @@ def validate_payload(payload):
     if not https(payload['video']):
         raise ValueError('Invalid HappyWan video reference')
     refs = payload['reference_images']
-    if not isinstance(refs, list) or not 1 <= len(refs) <= 2 or not all(https(x) for x in refs):
+    if not isinstance(refs, list) or not 2 <= len(refs) <= 3 or len(set(refs)) != len(refs) or not all(https(x) for x in refs):
         raise ValueError('Invalid HappyWan identity references')
 
 
@@ -176,14 +183,19 @@ def ensure_segment(job, segment):
     archived_exists = full_video._stored(generated)
     if archived_exists and (not step or step.get('state') != 'COMPLETED' or not step.get('external_request_id')):
         raise provider.NeedsReview('Archived HappyWan section lacks its completed prediction')
+    identity_key = job['checkpoint']['identity']['nicole_image_key']
     if step is None:
-        face = job['checkpoint']['identity']['nicole_image_key']
+        if os.getenv('RECREATION_FACE_QA_MODE','on').strip().lower() == 'off':
+            raise provider.NeedsReview('HappyWan identity verification must be enabled before paid generation')
+        face = identity_qa.prepare_anchor(job)
+        if not full_video._stored(identity_key) or not full_video._stored(face):
+            raise provider.NeedsReview('Both Nicole identity references must be archived before paid generation')
         prepare_motion(job,segment,motion)
         scene = job['checkpoint'].get('scenery_reference') or {}
         scene_key = scene.get('scenery_image_key') if scene.get('status') == 'ready' else None
         if scene_key and not full_video._stored(scene_key):
             raise provider.NeedsReview('Scenery reference is not archived')
-        payload = payload_for(job, face_url=storage.presign(face,3600),
+        payload = payload_for(job, identity_url=storage.presign(identity_key,3600), face_url=storage.presign(face,3600),
             video_url=storage.presign(motion,3600),
             scene_url=storage.presign(scene_key,3600) if scene_key else None, segment=segment)
         full_video._guard_auto(db.get_job(job_id))
@@ -193,13 +205,14 @@ def ensure_segment(job, segment):
     if saved.get('endpoint') != MODEL:
         raise provider.NeedsReview('Saved HappyWan model does not match')
     validate_payload(submitted)
-    face_key = job['checkpoint']['identity']['nicole_image_key']
+    face_key = f'recreation/{job_id}/identity/nicole_face_closeup_v1.jpg'
     scene = job['checkpoint'].get('scenery_reference') or {}
     scene_key = scene.get('scenery_image_key') if scene.get('status') == 'ready' else None
-    if (face_key not in unquote(urlsplit(submitted['reference_images'][0]).path) or
+    if (identity_key not in unquote(urlsplit(submitted['reference_images'][0]).path) or
+        face_key not in unquote(urlsplit(submitted['reference_images'][1]).path) or
         motion not in unquote(urlsplit(submitted['video']).path) or
-        len(submitted['reference_images']) != (2 if scene_key else 1) or
-        (scene_key and scene_key not in unquote(urlsplit(submitted['reference_images'][1]).path))):
+        len(submitted['reference_images']) != (3 if scene_key else 2) or
+        (scene_key and scene_key not in unquote(urlsplit(submitted['reference_images'][2]).path))):
         raise provider.NeedsReview('Saved HappyWan references or duration do not match this section')
     if step['state'] not in ('SUBMITTED','POLLING','COMPLETED') or not step.get('external_request_id'):
         raise provider.NeedsReview('HappyWan provider request requires manual reconciliation')
@@ -268,6 +281,10 @@ def run_auto(job):
     job_id = str(job['job_id'])
     if not (job.get('checkpoint') or {}).get('happywan_plan'):
         raise provider.NeedsReview('Immutable HappyWan section plan missing; preflight required')
+    if info['run_key'] != RUN_KEY:
+        raise provider.NeedsReview('Previous HappyWan job uses the older identity workflow; use /redo for a new explicitly approved run. No new requests made.')
+    if os.getenv('RECREATION_FACE_QA_MODE','on').strip().lower() == 'off':
+        raise provider.NeedsReview('HappyWan face QA must be enabled; no further paid requests made')
     segments = info['segments']
     _,_,final = keys(job_id)
     if not full_video._stored(final):
@@ -277,7 +294,9 @@ def run_auto(job):
             if key is None:
                 return 'processing'
             # A failed identity check blocks all subsequent paid sections.
-            identity_qa.check_archived(job,key)
+            evidence = identity_qa.check_archived(job,key,qa_key=key+'.happywan_identity_v2.json')
+            if evidence.get('status') != 'passed':
+                raise provider.NeedsReview('HappyWan facial identity is not verified; paid clip archived for review, no further submissions')
             archived.append(key)
         assemble(job,segments,archived,final)
     full_video._deliver_once(job,final,delivery_key=DELIVERY,
