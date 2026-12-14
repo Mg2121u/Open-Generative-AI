@@ -62,6 +62,8 @@ def process(job):
                 f'${cap:.2f}. No paid generation submitted.')
         if job.get('model') == 'magi-2':
             cp['magi2_plan']={'run_key':plan['run_key'],'segments':plan['segments']}
+        if job.get('model') == 'happywan':
+            cp['happywan_plan']={'run_key':plan['run_key'],'segments':plan['segments']}
         result=_next(job,stage='AUTO_GENERATE',checkpoint=cp,segment_total=len(plan['segments']),
                      event=('app_preflight',f'Source verified: {plan["source_duration"]:.1f} seconds, {len(plan["segments"])} segments'))
         if result:
@@ -131,6 +133,9 @@ def process(job):
         if job.get('model') == 'magi-2':
             from . import magi2
             progress = magi2.completed_count(job['job_id'])
+        elif job.get('model') == 'happywan':
+            from . import happywan
+            progress=happywan.completed_count(job['job_id'])
         else:
             progress=db.count_auto_segments(job['job_id'])
         if status=='processing':

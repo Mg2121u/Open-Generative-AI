@@ -47,6 +47,11 @@ def submit_once(job_id,step_key,endpoint,payload):
         if not magi2.enabled():
             raise ValueError('MAGI-2 preview is disabled')
         magi2.validate_payload(payload)
+    elif endpoint == 'alibaba/happywan/video-edit':
+        from . import happywan
+        if not happywan.enabled():
+            raise ValueError('HappyWan is disabled')
+        happywan.validate_payload(payload)
     elif endpoint == 'alibaba/wan-3.0/reference-to-video':
         if payload.get('resolution') != '480p':
             raise ValueError('Only tested 480p Wan generation is permitted')
